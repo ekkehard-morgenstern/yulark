@@ -1011,6 +1011,13 @@ TRUE YU-AT-BOL !
 \ condition, block, and for IF an optional ELSE block
 13 CONSTANT YU-NT-IF
 14 CONSTANT YU-NT-WHILE
+\ variable, start, limit, step and block; the data is the id of TO or DOWNTO
+15 CONSTANT YU-NT-FOR
+\ a block
+16 CONSTANT YU-NT-FOREVER
+17 CONSTANT YU-NT-BREAK
+18 CONSTANT YU-NT-CONTINUE
+19 CONSTANT YU-NT-AGAIN
 
 \ operator names by id, for printing trees and error messages
 128 ARRAY YU-OPNAMES
@@ -1053,6 +1060,8 @@ Z" XNOR" YU-KW:XNOR YU-SET-OPNAME
 Z" XOR" YU-KW:XOR YU-SET-OPNAME
 Z" ENDIF" YU-KW:ENDIF YU-SET-OPNAME
 Z" WEND" YU-KW:WEND YU-SET-OPNAME
+Z" END" YU-KW:END YU-SET-OPNAME
+Z" TO" YU-KW:TO YU-SET-OPNAME
 
 \ set after a syntax error, until the next call of YU-PARSE-EXPR
 VARIABLE YU-FAILED
@@ -1481,6 +1490,11 @@ VARIABLE YU-CAT-RES
     DUP YU-NT-BLOCK = IF DROP Z" (do" EXIT THEN
     DUP YU-NT-IF = IF DROP Z" (if" EXIT THEN
     DUP YU-NT-WHILE = IF DROP Z" (while" EXIT THEN
+    DUP YU-NT-FOR = IF DROP Z" (for" EXIT THEN
+    DUP YU-NT-FOREVER = IF DROP Z" (forever" EXIT THEN
+    DUP YU-NT-BREAK = IF DROP Z" (break" EXIT THEN
+    DUP YU-NT-CONTINUE = IF DROP Z" (continue" EXIT THEN
+    DUP YU-NT-AGAIN = IF DROP Z" (again" EXIT THEN
     DROP 0
 ;
 
@@ -1506,6 +1520,9 @@ VARIABLE YU-CAT-RES
     ELSE
         DUP YU-LIST-HEAD DUP <>0 IF
             Z. DROP
+            DUP YU-ASTN-DATA + @ YU-KW:DOWNTO = OVER YU-ASTN-TYPE + @ YU-NT-FOR = AND IF
+                ." -down"
+            THEN
         ELSE DROP DUP YU-NT-CALL = IF
             DROP
             ." (call " DUP YU-ASTN-DATA + @ Z.
@@ -1546,6 +1563,13 @@ VARIABLE YU-CAT-RES
 ;
 
 \ free the strings held by a tree
+\ does a node of this type hold a heap string, if its data isn't 0?
+( type -- bool )
+: YU-HOLDS-STRING?
+    DUP YU-NT-UNARY = OVER YU-NT-BINARY = OR OVER YU-NT-ASSIGN = OR
+    OVER YU-NT-STMT = OR SWAP YU-NT-FOR = OR NOT
+;
+
 ( node -- )
 : YU-TREE-FREE-DATA
     UNHIDE
@@ -1559,9 +1583,7 @@ VARIABLE YU-CAT-RES
     REPEAT
     DROP
     ( node )
-    DUP YU-ASTN-TYPE + @
-    DUP YU-NT-UNARY = OVER YU-NT-BINARY = OR OVER YU-NT-STMT = OR
-    SWAP YU-NT-ASSIGN = OR NOT IF
+    DUP YU-ASTN-TYPE + @ YU-HOLDS-STRING? IF
         YU-ASTN-DATA + @ DUP <>0 IF
             XFREE
         ELSE
@@ -1743,6 +1765,70 @@ VARIABLE YU-STMT-CFA
     YU-EXPECT-EOL
 ;
 
+\ forever := ( 'FOR' ( 'EVER' | 'FOREVER' ) | 'FOREVER' ) EOL block end .
+\ for := 'FOR' target '=' expr ( 'TO' | 'DOWNTO' ) expr [ 'STEP' expr ] EOL
+\        block end .
+\ end := 'END' [ 'FOR' ] .
+: YU-P-END-FOR
+    YU-KW:END YU-EXPECT
+    YU-TOK-ID @ YU-KW:FOR = IF
+        YU-NEXT-TOKEN
+    THEN
+    YU-EXPECT-EOL
+;
+
+( -- node )
+: YU-P-FOREVER
+    YU-NEXT-TOKEN
+    YU-NT-FOREVER 0 YU-ASTN-CREATE
+    YU-EXPECT-EOL
+    YU-P-BLOCK YU-ADD
+    YU-P-END-FOR
+;
+
+( -- node )
+: YU-P-COUNTED-FOR
+    YU-NT-FOR 0 YU-ASTN-CREATE
+    YU-P-TARGET YU-ADD
+    YU-OP:= YU-EXPECT
+    YU-SUBEXPR YU-ADD
+    YU-TOK-ID @ YU-KW:DOWNTO = IF
+        YU-KW:DOWNTO OVER YU-ASTN-DATA + !
+        YU-NEXT-TOKEN
+    ELSE
+        YU-KW:TO OVER YU-ASTN-DATA + !
+        YU-KW:TO YU-EXPECT
+    THEN
+    YU-SUBEXPR YU-ADD
+    YU-TOK-ID @ YU-KW:STEP = IF
+        YU-NEXT-TOKEN
+        YU-SUBEXPR YU-ADD
+    ELSE
+        YU-NT-NUMBER Z" 1" DUP ZSTRLEN ZSTRCRT YU-ASTN-CREATE YU-ADD
+    THEN
+    YU-EXPECT-EOL
+    YU-P-BLOCK YU-ADD
+    YU-P-END-FOR
+;
+
+( -- node )
+: YU-P-FOR
+    YU-NEXT-TOKEN
+    YU-TOK-ID @ DUP YU-KW:EVER = SWAP YU-KW:FOREVER = OR IF
+        YU-P-FOREVER
+    ELSE
+        YU-P-COUNTED-FOR
+    THEN
+;
+
+\ BREAK, CONTINUE or AGAIN
+( type -- node )
+: YU-P-JUMP
+    0 YU-ASTN-CREATE
+    YU-NEXT-TOKEN
+    YU-EXPECT-EOL
+;
+
 \ an assignment, or else an expression, making up the rest of the line
 ( -- node )
 : YU-P-SIMPLE
@@ -1769,9 +1855,19 @@ VARIABLE YU-STMT-CFA
     ELSE
         YU-TOK-ID @ YU-KW:WHILE = IF
             YU-P-WHILE
+        ELSE YU-TOK-ID @ YU-KW:FOR = IF
+            YU-P-FOR
+        ELSE YU-TOK-ID @ YU-KW:FOREVER = IF
+            YU-P-FOREVER
+        ELSE YU-TOK-ID @ YU-KW:BREAK = IF
+            YU-NT-BREAK YU-P-JUMP
+        ELSE YU-TOK-ID @ YU-KW:CONTINUE = IF
+            YU-NT-CONTINUE YU-P-JUMP
+        ELSE YU-TOK-ID @ YU-KW:AGAIN = IF
+            YU-NT-AGAIN YU-P-JUMP
         ELSE
             YU-P-SIMPLE
-        THEN
+        THEN THEN THEN THEN THEN THEN
     THEN
     ( line child )
     SWAP YU-NT-STMT SWAP YU-ASTN-CREATE
@@ -2393,6 +2489,65 @@ VARIABLE YU-VAR-NODE
     THEN
 ;
 
+\ FOR loops keep the limit and the increment on the stack, as two values
+VARIABLE YU-FOR-NAME
+VARIABLE YU-FOR-DOWN
+VARIABLE YU-FOR-UP
+
+\ check the values of a FOR loop and set its variable to the start value
+( start ts limit tl step tp downto zname -- limit tl increment ti )
+: YU-FOR-PREP
+    YU-FOR-NAME !
+    YU-FOR-DOWN !
+    DUP YU-VT-STRING =
+    ( start ts limit tl step tp flag )
+    4 PICK YU-VT-STRING = OR 6 PICK YU-VT-STRING = OR IF
+        Z" FOR needs numbers" YU-RUN-ERROR
+        YU-DROP-VALUE YU-DROP-VALUE YU-DROP-VALUE
+        0 YU-VT-INT 0 YU-VT-INT
+        EXIT
+    THEN
+    2DUP 0 YU-VT-INT YU-R= DROP IF
+        Z" STEP can't be zero" YU-RUN-ERROR
+    THEN
+    YU-FOR-DOWN @ IF
+        YU-U-
+    THEN
+    6 ROLL 6 ROLL
+    YU-FOR-NAME @ YU-STORE
+;
+
+\ is the loop finished?
+( limit tl increment ti zname -- limit tl increment ti bool )
+: YU-FOR-TEST
+    YU-FOR-NAME !
+    YU-RUN-FAILED @ IF
+        TRUE
+        EXIT
+    THEN
+    2DUP 0 YU-VT-INT YU-R> DROP YU-FOR-UP !
+    YU-FOR-NAME @ YU-LOAD
+    ( limit tl inc ti value type )
+    6 PICK 6 PICK
+    YU-FOR-UP @ IF YU-R<= ELSE YU-R>= THEN
+    DROP =0
+;
+
+\ add the increment to the variable
+( limit tl increment ti zname -- limit tl increment ti )
+: YU-FOR-NEXT
+    DUP YU-LOAD
+    ( limit tl inc ti zname value type )
+    DUP YU-VT-STRING = IF
+        Z" the FOR variable must be a number" YU-RUN-ERROR
+    THEN
+    5 PICK 5 PICK YU-R+
+    ROT YU-STORE
+;
+
+( -- bool )
+: YU-HAS-FAILED? YU-RUN-FAILED @ ;
+
 \ Code generator
 \ A tree is compiled into threaded code in a heap block, laid out like the body
 \ of a colon definition, and run with RUNCODE.
@@ -2449,6 +2604,11 @@ VARIABLE YU-GEN-FAILED
 'CFA YU-IS-FALSE? CONSTANT YU-CFA-IS-FALSE
 'CFA JUMP CONSTANT YU-CFA-JUMP
 'CFA ?JUMP CONSTANT YU-CFA-CONDJUMP
+'CFA YU-FOR-PREP CONSTANT YU-CFA-FOR-PREP
+'CFA YU-FOR-TEST CONSTANT YU-CFA-FOR-TEST
+'CFA YU-FOR-NEXT CONSTANT YU-CFA-FOR-NEXT
+'CFA YU-HAS-FAILED? CONSTANT YU-CFA-HAS-FAILED
+'CFA 2DROP CONSTANT YU-CFA-2DROP
 \ what the code field of a colon definition contains
 'CFA YU-EMIT-CELL @ CONSTANT YU-CFA-DOCOL
 
@@ -2751,20 +2911,146 @@ VARIABLE YU-GEN-CFA
     THEN
 ;
 
+\ BREAK and CONTINUE are forward jumps, patched when their loop is complete.
+\ These list the target cells which are still open.
+3 ARRAY YU-BREAKS
+0 YU-BREAKS !  0 YU-BREAKS 8 + !  0 YU-BREAKS 16 + !
+3 ARRAY YU-CONTINUES
+0 YU-CONTINUES !  0 YU-CONTINUES 8 + !  0 YU-CONTINUES 16 + !
+VARIABLE YU-LOOP-DEPTH
+
+\ patch the jumps listed after the first "base" ones, and remove them
+( target base list -- )
+: YU-PATCH-ALL
+    BEGIN
+        DUP @ 3 PICK >
+    WHILE
+        DUP DECR
+        DUP 16 + @ OVER @ CELLS + @
+        ( target base list index )
+        4 PICK SWAP YU-PATCH
+    REPEAT
+    2DROP DROP
+;
+
+( -- breaks continues )
+: YU-LOOP-BEGIN
+    YU-LOOP-DEPTH INCR
+    YU-BREAKS @ YU-CONTINUES @
+;
+
+( breaks continues exit-target continue-target -- )
+: YU-LOOP-END
+    ROT YU-CONTINUES YU-PATCH-ALL
+    SWAP YU-BREAKS YU-PATCH-ALL
+    YU-LOOP-DEPTH DECR
+;
+
+( list zmessage -- )
+: YU-GEN-JUMP-OUT
+    YU-LOOP-DEPTH @ =0 IF
+        YU-GEN-ERROR
+        DROP
+    ELSE
+        DROP
+        YU-CFA-JUMP YU-EMIT-JUMP
+        YU-VEC-PUSH
+    THEN
+;
+
+\ where the body of the innermost loop starts, for AGAIN
+VARIABLE YU-BODY
+
+\ compile the body of a loop. It starts by leaving the loop after an error, as
+\ AGAIN gets here without passing the loop's own test.
+( block -- )
+: YU-GEN-BODY
+    YU-BODY @ SWAP
+    ( old block )
+    YU-CODE @ YU-BODY !
+    YU-CFA-HAS-FAILED YU-EMIT-CELL
+    YU-CFA-CONDJUMP YU-EMIT-JUMP
+    YU-BREAKS SWAP YU-VEC-PUSH
+    YU-SUBGEN
+    YU-BODY !
+;
+
+: YU-GEN-AGAIN
+    YU-LOOP-DEPTH @ =0 IF
+        Z" AGAIN is only allowed in a loop" YU-GEN-ERROR
+    ELSE
+        YU-BODY @
+        YU-CFA-JUMP YU-EMIT-JUMP YU-PATCH
+    THEN
+;
+
 ( node -- )
 : YU-GEN-WHILE
+    YU-LOOP-BEGIN
     YU-CODE @
-    ( node top )
+    ( node breaks continues top )
     \ the body changes the line, so set it again before each test
     YU-RUN-LINE @ YU-EMIT-LIT
     YU-CFA-SET-LINE YU-EMIT-CELL
-    OVER YU-GEN-CONDITION
-    ( node top exit )
-    3 PICK 1 YU-BRANCH YU-SUBGEN
-    SWAP YU-CFA-JUMP YU-EMIT-JUMP YU-PATCH
-    ( node exit )
+    4 PICK YU-GEN-CONDITION
+    ( node breaks continues top exit )
+    5 PICK 1 YU-BRANCH YU-GEN-BODY
+    OVER YU-CFA-JUMP YU-EMIT-JUMP YU-PATCH
     YU-PATCH-HERE
+    ( node breaks continues top )
+    YU-CODE @ SWAP YU-LOOP-END
     DROP
+;
+
+( node -- )
+: YU-GEN-FOREVER
+    YU-LOOP-BEGIN
+    YU-CODE @
+    ( node breaks continues top )
+    \ only BREAK or an error ends this loop
+    4 PICK 0 YU-BRANCH YU-GEN-BODY
+    DUP YU-CFA-JUMP YU-EMIT-JUMP YU-PATCH
+    YU-CODE @ SWAP YU-LOOP-END
+    DROP
+;
+
+( node -- )
+: YU-GEN-FOR
+    \ start, limit and step are computed once, before the variable is set
+    DUP 1 YU-BRANCH YU-SUBGEN
+    DUP 2 YU-BRANCH YU-SUBGEN
+    DUP 3 YU-BRANCH YU-SUBGEN
+    DUP YU-ASTN-DATA + @ YU-KW:DOWNTO = YU-EMIT-LIT
+    DUP 0 YU-BRANCH YU-ASTN-DATA + @ YU-STRDUP DUP YU-UPCASE
+    DUP YU-EMIT-STRING
+    YU-CFA-FOR-PREP YU-EMIT-CELL
+    ( node name )
+    YU-LOOP-BEGIN
+    YU-CODE @
+    ( node name breaks continues top )
+    YU-RUN-LINE @ YU-EMIT-LIT
+    YU-CFA-SET-LINE YU-EMIT-CELL
+    4 PICK YU-EMIT-LIT
+    YU-CFA-FOR-TEST YU-EMIT-CELL
+    YU-CFA-CONDJUMP YU-EMIT-JUMP
+    ( node name breaks continues top exit )
+    6 PICK 4 YU-BRANCH YU-GEN-BODY
+    YU-CODE @
+    ( node name breaks continues top exit next )
+    YU-RUN-LINE @ YU-EMIT-LIT
+    YU-CFA-SET-LINE YU-EMIT-CELL
+    6 PICK YU-EMIT-LIT
+    YU-CFA-FOR-NEXT YU-EMIT-CELL
+    3 PICK YU-CFA-JUMP YU-EMIT-JUMP YU-PATCH
+    SWAP YU-PATCH-HERE
+    ( node name breaks continues top next )
+    YU-CODE @ ROT DROP SWAP
+    ( node name breaks continues end next )
+    YU-LOOP-END
+    \ drop limit and increment
+    YU-CFA-2DROP YU-EMIT-CELL
+    YU-CFA-2DROP YU-EMIT-CELL
+    2DROP
 ;
 
 ( node -- )
@@ -2791,8 +3077,7 @@ VARIABLE YU-GEN-CFA
     ( child )
     DUP YU-SUBGEN
     \ an expression leaves a value to be printed
-    YU-ASTN-TYPE + @
-    DUP YU-NT-ASSIGN <> OVER YU-NT-IF <> AND SWAP YU-NT-WHILE <> AND IF
+    YU-ASTN-TYPE + @ YU-NT-ASSIGN < IF
         YU-CFA-PRINT-STMT YU-EMIT-CELL
     THEN
 ;
@@ -2836,6 +3121,17 @@ VARIABLE YU-GEN-CFA
     DUP YU-NT-BLOCK = IF DROP YU-GEN-BLOCK EXIT THEN
     DUP YU-NT-IF = IF DROP YU-GEN-IF EXIT THEN
     DUP YU-NT-WHILE = IF DROP YU-GEN-WHILE EXIT THEN
+    DUP YU-NT-FOR = IF DROP YU-GEN-FOR EXIT THEN
+    DUP YU-NT-FOREVER = IF DROP YU-GEN-FOREVER EXIT THEN
+    DUP YU-NT-BREAK = IF
+        2DROP YU-BREAKS Z" BREAK is only allowed in a loop" YU-GEN-JUMP-OUT
+        EXIT
+    THEN
+    DUP YU-NT-AGAIN = IF 2DROP YU-GEN-AGAIN EXIT THEN
+    DUP YU-NT-CONTINUE = IF
+        2DROP YU-CONTINUES Z" CONTINUE is only allowed in a loop" YU-GEN-JUMP-OUT
+        EXIT
+    THEN
     DUP YU-NT-ASSIGN = IF
         DROP
         \ first all values, so that "a, b = b, a" swaps
@@ -2889,6 +3185,9 @@ VARIABLE YU-GEN-CFA
     REPEAT
     0 YU-CODE !
     0 YU-FIXUPS !
+    0 YU-BREAKS !
+    0 YU-CONTINUES !
+    0 YU-LOOP-DEPTH !
 ;
 
 \ compile a tree into code. The code of an expression leaves its value, that of
@@ -2913,6 +3212,14 @@ VARIABLE YU-GEN-CFA
 ;
 
 \ print the name of the word with the given code field address
+\ is the literal before this word the address of a string?
+( cfa -- bool )
+: YU-TAKES-STRING?
+    DUP YU-CFA-STRING-LIT = OVER YU-CFA-LOAD = OR OVER YU-CFA-STORE = OR
+    OVER YU-CFA-FOR-PREP = OR OVER YU-CFA-FOR-TEST = OR
+    SWAP YU-CFA-FOR-NEXT = OR
+;
+
 ( cfa -- )
 : YU-PRINT-WORD
     >LATEST @
@@ -2950,7 +3257,7 @@ VARIABLE YU-GEN-CFA
             ( index value )
             OVER 1+ CELLS YU-CODE 16 + @ + @
             ( index value next )
-            DUP YU-CFA-STRING-LIT = OVER YU-CFA-LOAD = OR SWAP YU-CFA-STORE = OR IF
+            YU-TAKES-STRING? IF
                 34 EMIT Z. 34 EMIT 32 EMIT
             ELSE
                 .

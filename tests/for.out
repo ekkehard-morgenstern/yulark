@@ -1,0 +1,72 @@
+1 
+2 
+3 
+4 
+3 
+2 
+1 
+0 
+4 
+8 
+10 
+6 
+2 
+3 
+2 
+1 
+5 
+0 
+0.25 
+0.5 
+0.75 
+1 
+1 
+2 
+3 
+4 
+m
+m
+1 
+4 
+11 
+31 
+33 
+3 
+3 
+0 
+8 
+9 
+5000050000 
+11 
+22 
+23 
+3 
+1 
+2 
+3 
+3 
+102 
+204 
+error in line 134: division by zero
+error in line 138: division by zero
+error in line 145: STEP can't be zero
+error in line 148: FOR needs numbers
+1 
+error in line 153: the FOR variable must be a number
+-1 
+error in line 157: division by zero
+error in line 161: division by zero
+error in line 164: BREAK is only allowed in a loop
+error in line 167: CONTINUE is only allowed in a loop
+error in line 169: expected =, found IN
+error in line 172: expected TO, found end of line
+error in line 175: expected a variable name, found 1
+error in line 180: expected end of line, found now
+error in line 184: expected END, found WEND
+error in line 185: AGAIN is only allowed in a loop
+error in line 187: AGAIN is only allowed in a loop
+error in line 189: expected end of line, found 2
+still working
+1 YU-SET-LINE 1 1 2 1 1 1 0 "I" YU-FOR-PREP 1 YU-SET-LINE "I" YU-FOR-TEST ?JUMP >45 YU-HAS-FAILED? ?JUMP >45 2 YU-SET-LINE JUMP >45 2 YU-SET-LINE "I" YU-FOR-NEXT JUMP >21 2DROP 2DROP 
+(for-down a.b 1 n 2 (do (forever (do (continue) (break) (again)))))
+stack: 99 98 

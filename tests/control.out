@@ -27,7 +27,7 @@ still working
 error in line 94: expected ENDIF, found END
 and here
 1 YU-SET-LINE "X" YU-LOAD YU-IS-FALSE? ?JUMP >22 2 YU-SET-LINE 1 1 "Y" YU-STORE JUMP >32 4 YU-SET-LINE 2 1 "Y" YU-STORE 
-6 YU-SET-LINE 6 YU-SET-LINE "Y" YU-LOAD 0 1 YU-R> YU-IS-FALSE? ?JUMP >34 7 YU-SET-LINE "Y" YU-LOAD 1 1 YU-R- "Y" YU-STORE JUMP >4 
+6 YU-SET-LINE 6 YU-SET-LINE "Y" YU-LOAD 0 1 YU-R> YU-IS-FALSE? ?JUMP >37 YU-HAS-FAILED? ?JUMP >37 7 YU-SET-LINE "Y" YU-LOAD 1 1 YU-R- "Y" YU-STORE JUMP >4 
 (while a (do (if b (do (let c = 1)) (do d))))
 stack: 99 
 error in line 3: expected WEND, found end of input

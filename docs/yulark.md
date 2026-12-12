@@ -14,12 +14,12 @@ in `../language.txt`.
 | Ring buffer of the last 63 characters read | present |
 | Lexer: identifiers, keywords, numbers, strings, operators | present |
 | Syntax tree nodes (create, add branch, delete) | present; not yet used |
-| Parser | expressions, assignments, `IF`, `WHILE`; no declarations yet |
+| Parser | expressions, assignments, `IF`, `WHILE`, `FOR`; no declarations yet |
 | Code generation | all that is parsed, except calls and arrays |
 
 Loading `test_yulark` gives you a FORTH prompt with the `YU-*` words. `YU-CALC`
 runs YULARK statements until `END` or the end of input. A statement is an
-assignment, `IF`, `WHILE`, or an expression, whose value is printed:
+assignment, `IF`, `WHILE`, `FOR`, or an expression, whose value is printed:
 
 ```
 YU-CALC
@@ -174,9 +174,14 @@ Very deep nesting, somewhere above 500 parentheses, ends the interpreter with
 ## Statements
 
 ```
-statement := assignment | if | while | expr .
+statement := assignment | if | while | for | forever | 'BREAK' | 'CONTINUE'
+           | 'AGAIN' | expr .
 if := 'IF' expr EOL block [ 'ELSE' EOL block ] 'ENDIF' .
 while := 'WHILE' expr EOL block 'WEND' .
+for := 'FOR' target '=' expr ( 'TO' | 'DOWNTO' ) expr [ 'STEP' expr ] EOL
+       block end .
+forever := ( 'FOR' ( 'EVER' | 'FOREVER' ) | 'FOREVER' ) EOL block end .
+end := 'END' [ 'FOR' ] .
 block := { [ statement ] EOL } .
 assignment := [ 'LET' ] target { ',' target } '=' expr { ',' expr } .
 ```
@@ -212,7 +217,7 @@ prints `1`, `two` and `3`.
 
 - A condition is a number; anything but zero is true. A string is an error.
 - Every keyword goes on a line of its own. There is no `THEN`, no one-line
-  form, no `ELSEIF`, and no `BREAK` or `CONTINUE` yet.
+  form and no `ELSEIF`.
 - The whole statement is read and compiled before any of it runs. After a
   syntax error in it, the lines up to its end are still checked, but nothing is
   run.
@@ -220,6 +225,28 @@ prints `1`, `two` and `3`.
 - A runtime error ends the statement, including its loops.
 - A loop which never ends has to be interrupted with Ctrl-C, which also ends
   the interpreter.
+
+### `FOR`
+
+```
+FOR i = 1 TO 10 STEP 2
+    i
+END FOR
+```
+
+- Start, limit and step are computed once, before the variable is set. All must
+  be numbers, and the step, 1 if not given, must not be zero.
+- `TO` adds the step and `DOWNTO` subtracts it. When counting up, the loop runs
+  while the variable is not above the limit, when counting down while it is not
+  below. So `TO 1 STEP -1` counts down too.
+- The body may change the variable. After the loop, it holds the first value
+  which was out of range.
+- `FOR EVER`, `FOR FOREVER` and `FOREVER` loop until `BREAK` or an error.
+- `BREAK` leaves the innermost loop, `CONTINUE` starts its next round. Both work
+  in `WHILE` too.
+- `AGAIN` repeats the body of the innermost loop. The counter is not stepped and
+  no condition is tested, so it works like `redo` in other languages.
+- `FOR ... IN` needs arrays and is not supported yet.
 
 ### Trees
 
@@ -230,6 +257,9 @@ A statement is a `YU-NT-STMT` node with its line number as data and one branch:
 | `YU-NT-ASSIGN` | targets, then values; the data is the number of targets |
 | `YU-NT-IF` | condition, block, and optionally the `ELSE` block |
 | `YU-NT-WHILE` | condition, block |
+| `YU-NT-FOR` | variable, start, limit, step, block; the data is the id of `TO` or `DOWNTO` |
+| `YU-NT-FOREVER` | block |
+| `YU-NT-BREAK`, `YU-NT-CONTINUE`, `YU-NT-AGAIN` | none |
 | `YU-NT-BLOCK` | statements |
 | an expression node | |
 
