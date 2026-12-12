@@ -14,12 +14,12 @@ in `../language.txt`.
 | Ring buffer of the last 63 characters read | present |
 | Lexer: identifiers, keywords, numbers, strings, operators | present |
 | Syntax tree nodes (create, add branch, delete) | present; not yet used |
-| Parser | expressions, assignments, `IF`, `WHILE`, `FOR`; no declarations yet |
-| Code generation | all that is parsed, except calls and arrays |
+| Parser | expressions, assignments, `IF`, `WHILE`, `FOR`, functions |
+| Code generation | all that is parsed, except arrays and ranges |
 
 Loading `test_yulark` gives you a FORTH prompt with the `YU-*` words. `YU-CALC`
 runs YULARK statements until `END` or the end of input. A statement is an
-assignment, `IF`, `WHILE`, `FOR`, or an expression, whose value is printed:
+assignment, `IF`, `WHILE`, `FOR`, a function definition, or an expression, whose value is printed:
 
 ```
 YU-CALC
@@ -175,7 +175,11 @@ Very deep nesting, somewhere above 500 parentheses, ends the interpreter with
 
 ```
 statement := assignment | if | while | for | forever | 'BREAK' | 'CONTINUE'
-           | 'AGAIN' | expr .
+           | 'AGAIN' | function | result | expr .
+function := 'FUNCTION' name '(' [ param { ',' param } ] ')' EOL block
+            'END' [ 'FUNCTION' ] .
+param := identifier [ '=' expr ] .
+result := 'RESULT' [ expr { ',' expr } ] .
 if := 'IF' expr EOL block [ 'ELSE' EOL block ] 'ENDIF' .
 while := 'WHILE' expr EOL block 'WEND' .
 for := 'FOR' target '=' expr ( 'TO' | 'DOWNTO' ) expr [ 'STEP' expr ] EOL
@@ -248,6 +252,48 @@ END FOR
   no condition is tested, so it works like `redo` in other languages.
 - `FOR ... IN` needs arrays and is not supported yet.
 
+### Functions
+
+```
+FUNCTION power(x, n = 2)
+    r = 1
+    FOR i = 1 TO n
+        r = r * x
+    END
+    RESULT r, n
+END
+value, used = power(3)
+power(n = 3, x = 2)
+```
+
+- A definition is only allowed at the top level. It takes effect when it is
+  compiled, and a later definition of the same name replaces it. A definition
+  with a compile error is discarded. A function can call one that is defined
+  later, as long as that happens before the call runs.
+- Arguments are positional, then named (`name = value`). A parameter without an
+  argument gets its default value, which is computed at each call and may use
+  the parameters before it.
+- `RESULT` leaves the function at once, from any depth of loops. It gives any
+  number of values, up to 32. Without `RESULT` a function has none.
+- `RESULT f(x)`, a call alone, passes on all results of that call.
+- In an expression a call must give exactly one value. An assignment with
+  several targets and a single call takes one result for each target. A call as
+  a statement prints its results, one per line.
+- **Scope:** parameters and variables set in a function are local to the call.
+  Reading a name that is not local finds the global variable, but assigning
+  never changes a global. Qualified names such as `a.b` are always global, and
+  `::name` can be used for a name with a dot. A plain global variable can't be
+  set from inside a function.
+- Calls can be nested 500 deep.
+
+`print(...)` is built in. It prints its arguments on one line. A built-in
+function is a FORTH word named `YU-FN:` and the name in upper case; it takes
+pairs of value and type followed by their number, and leaves its results in the
+same form. A YULARK function of the same name takes precedence.
+
+The command syntax without parentheses (`name a, b` or `CALL name a, b`) is not
+supported yet.
+
 ### Trees
 
 A statement is a `YU-NT-STMT` node with its line number as data and one branch:
@@ -260,6 +306,9 @@ A statement is a `YU-NT-STMT` node with its line number as data and one branch:
 | `YU-NT-FOR` | variable, start, limit, step, block; the data is the id of `TO` or `DOWNTO` |
 | `YU-NT-FOREVER` | block |
 | `YU-NT-BREAK`, `YU-NT-CONTINUE`, `YU-NT-AGAIN` | none |
+| `YU-NT-FUNCTION` | parameters, then the block; the data is the name |
+| `YU-NT-PARAM` | the default value, if any; the data is the name |
+| `YU-NT-RESULT` | values |
 | `YU-NT-BLOCK` | statements |
 | an expression node | |
 
@@ -282,7 +331,11 @@ body of a colon definition, and `YU-RUN` executes it with `RUNCODE`.
 | `YU-CODE-PRINT` | `( -- )` | list the compiled code |
 | `YU-SHOW-CODE` | variable | when true, list code before running it |
 
-There is only one code block; compiling again replaces it.
+There is one code block for the statement being run; compiling again replaces
+it. The body and each default value of a function have blocks of their own,
+which stay until the function is redefined. A call runs them with `RUNCODE`,
+through `YU-INVOKE`, which keeps the local variables of the caller on the return
+stack.
 
 ```forth
 TRUE YU-SHOW-CODE !
@@ -320,8 +373,7 @@ Integer overflow wraps around. A literal too large for 64 bits is an error.
 Division by zero, a type mismatch and reading an unset variable are runtime
 errors, reported with the line number.
 
-Calls, arrays, named arguments, ranges and `ADDROF` can be parsed but not yet
-compiled.
+Arrays, ranges and `ADDROF` can be parsed but not yet compiled.
 
 ## Syntax tree nodes
 
@@ -343,8 +395,8 @@ A node is five cells on the heap:
 
 ## Planned language
 
-The following summarizes `language.txt`. **None of it is implemented**, and
-the design may still change.
+The following summarizes `language.txt`. Apart from what is described
+above, **none of it is implemented**, and the design may still change.
 
 - Free-form, BASIC-like, with optional line numbers or labels
 - Commands (`COMMAND ... END`) and functions (`FUNCTION ... RESULT ... END`)

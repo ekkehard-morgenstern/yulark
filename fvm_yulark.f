@@ -1018,6 +1018,12 @@ TRUE YU-AT-BOL !
 17 CONSTANT YU-NT-BREAK
 18 CONSTANT YU-NT-CONTINUE
 19 CONSTANT YU-NT-AGAIN
+\ parameters and block, the data is the name
+20 CONSTANT YU-NT-FUNCTION
+\ an optional default value, the data is the name
+21 CONSTANT YU-NT-PARAM
+\ the values
+22 CONSTANT YU-NT-RESULT
 
 \ operator names by id, for printing trees and error messages
 128 ARRAY YU-OPNAMES
@@ -1062,6 +1068,7 @@ Z" ENDIF" YU-KW:ENDIF YU-SET-OPNAME
 Z" WEND" YU-KW:WEND YU-SET-OPNAME
 Z" END" YU-KW:END YU-SET-OPNAME
 Z" TO" YU-KW:TO YU-SET-OPNAME
+Z" (" YU-OP:( YU-SET-OPNAME
 
 \ set after a syntax error, until the next call of YU-PARSE-EXPR
 VARIABLE YU-FAILED
@@ -1475,6 +1482,7 @@ VARIABLE YU-CAT-RES
 
 'CFA YU-P-OR YU-EXPR-CFA !
 
+\ print a tree as a nested list, such as (+ 1 (* 2 x))
 \ branch number i of a node, counting from 0
 ( node i -- branch )
 : YU-BRANCH
@@ -1482,7 +1490,6 @@ VARIABLE YU-CAT-RES
     SWAP CELLS + @
 ;
 
-\ print a tree as a nested list, such as (+ 1 (* 2 x))
 \ how the list of a statement node starts, 0 for other types
 ( type -- zaddr )
 : YU-LIST-HEAD
@@ -1495,6 +1502,9 @@ VARIABLE YU-CAT-RES
     DUP YU-NT-BREAK = IF DROP Z" (break" EXIT THEN
     DUP YU-NT-CONTINUE = IF DROP Z" (continue" EXIT THEN
     DUP YU-NT-AGAIN = IF DROP Z" (again" EXIT THEN
+    DUP YU-NT-FUNCTION = IF DROP Z" (function" EXIT THEN
+    DUP YU-NT-PARAM = IF DROP Z" (param" EXIT THEN
+    DUP YU-NT-RESULT = IF DROP Z" (result" EXIT THEN
     DROP 0
 ;
 
@@ -1520,6 +1530,9 @@ VARIABLE YU-CAT-RES
     ELSE
         DUP YU-LIST-HEAD DUP <>0 IF
             Z. DROP
+            DUP YU-ASTN-TYPE + @ DUP YU-NT-FUNCTION = SWAP YU-NT-PARAM = OR IF
+                32 EMIT DUP YU-ASTN-DATA + @ Z.
+            THEN
             DUP YU-ASTN-DATA + @ YU-KW:DOWNTO = OVER YU-ASTN-TYPE + @ YU-NT-FOR = AND IF
                 ." -down"
             THEN
@@ -1674,6 +1687,16 @@ VARIABLE YU-CAT-RES
     THEN
 ;
 
+\ are the values of an assignment a single call?
+( node -- node bool )
+: YU-HAS-ONE-CALL?
+    DUP YU-ASTN-NUM-BR + @ OVER YU-ASTN-DATA + @ 1+ = IF
+        DUP DUP YU-ASTN-DATA + @ YU-BRANCH YU-ASTN-TYPE + @ YU-NT-CALL =
+    ELSE
+        FALSE
+    THEN
+;
+
 \ assignment := [ 'LET' ] target { ',' target } '=' expr { ',' expr } .
 ( -- node )
 : YU-P-ASSIGN
@@ -1692,7 +1715,10 @@ VARIABLE YU-CAT-RES
         YU-COMMA? NOT
     UNTIL
     DUP YU-ASTN-NUM-BR + @ OVER YU-ASTN-DATA + @ 2 * <> IF
-        Z" as many values as variables" YU-SYNTAX-ERROR
+        \ a single call can give several values
+        YU-HAS-ONE-CALL? NOT IF
+            Z" as many values as variables" YU-SYNTAX-ERROR
+        THEN
     THEN
 ;
 
@@ -1769,11 +1795,13 @@ VARIABLE YU-STMT-CFA
 \ for := 'FOR' target '=' expr ( 'TO' | 'DOWNTO' ) expr [ 'STEP' expr ] EOL
 \        block end .
 \ end := 'END' [ 'FOR' ] .
-: YU-P-END-FOR
+( keyword -- )
+: YU-P-END
     YU-KW:END YU-EXPECT
-    YU-TOK-ID @ YU-KW:FOR = IF
+    DUP YU-TOK-ID @ = IF
         YU-NEXT-TOKEN
     THEN
+    DROP
     YU-EXPECT-EOL
 ;
 
@@ -1783,7 +1811,7 @@ VARIABLE YU-STMT-CFA
     YU-NT-FOREVER 0 YU-ASTN-CREATE
     YU-EXPECT-EOL
     YU-P-BLOCK YU-ADD
-    YU-P-END-FOR
+    YU-KW:FOR YU-P-END
 ;
 
 ( -- node )
@@ -1808,7 +1836,7 @@ VARIABLE YU-STMT-CFA
     THEN
     YU-EXPECT-EOL
     YU-P-BLOCK YU-ADD
-    YU-P-END-FOR
+    YU-KW:FOR YU-P-END
 ;
 
 ( -- node )
@@ -1826,6 +1854,66 @@ VARIABLE YU-STMT-CFA
 : YU-P-JUMP
     0 YU-ASTN-CREATE
     YU-NEXT-TOKEN
+    YU-EXPECT-EOL
+;
+
+\ a name, which may be qualified
+( -- zaddr )
+: YU-P-NAME
+    YU-P-SEGMENT
+    BEGIN
+        YU-TOK-ID @ YU-OP:. =
+    WHILE
+        YU-TOK-TAKE YU-NEXT-TOKEN YU-ZCAT
+        YU-P-SEGMENT YU-ZCAT
+    REPEAT
+;
+
+\ param := identifier [ '=' expr ] .
+( -- node )
+: YU-P-PARAM
+    YU-TOK-TYPE @ YU-TT-IDENT = IF
+        YU-NT-PARAM YU-LEAF
+        YU-TOK-ID @ YU-OP:= = IF
+            YU-NEXT-TOKEN
+            YU-SUBEXPR YU-ADD
+        THEN
+    ELSE
+        Z" a parameter name" YU-SYNTAX-ERROR
+        YU-NT-ERROR 0 YU-ASTN-CREATE
+    THEN
+;
+
+\ function := 'FUNCTION' name '(' [ param { ',' param } ] ')' EOL block
+\             'END' [ 'FUNCTION' ] .
+( -- node )
+: YU-P-FUNCTION
+    YU-NEXT-TOKEN
+    YU-NT-FUNCTION YU-P-NAME YU-ASTN-CREATE
+    YU-OP:( YU-EXPECT
+    YU-TOK-ID @ YU-OP:) <> IF
+        BEGIN
+            YU-P-PARAM YU-ADD
+            YU-COMMA? NOT
+        UNTIL
+    THEN
+    YU-OP:) YU-EXPECT
+    YU-EXPECT-EOL
+    YU-P-BLOCK YU-ADD
+    YU-KW:FUNCTION YU-P-END
+;
+
+\ result := 'RESULT' [ expr { ',' expr } ] .
+( -- node )
+: YU-P-RESULT
+    YU-NEXT-TOKEN
+    YU-NT-RESULT 0 YU-ASTN-CREATE
+    YU-AT-END? NOT IF
+        BEGIN
+            YU-SUBEXPR YU-ADD
+            YU-COMMA? NOT
+        UNTIL
+    THEN
     YU-EXPECT-EOL
 ;
 
@@ -1865,9 +1953,13 @@ VARIABLE YU-STMT-CFA
             YU-NT-CONTINUE YU-P-JUMP
         ELSE YU-TOK-ID @ YU-KW:AGAIN = IF
             YU-NT-AGAIN YU-P-JUMP
+        ELSE YU-TOK-ID @ YU-KW:FUNCTION = IF
+            YU-P-FUNCTION
+        ELSE YU-TOK-ID @ YU-KW:RESULT = IF
+            YU-P-RESULT
         ELSE
             YU-P-SIMPLE
-        THEN THEN THEN THEN THEN THEN
+        THEN THEN THEN THEN THEN THEN THEN THEN
     THEN
     ( line child )
     SWAP YU-NT-STMT SWAP YU-ASTN-CREATE
@@ -2365,10 +2457,10 @@ VARIABLE YU-VARS
     YU-VT-STRING = IF XFREE ELSE DROP THEN
 ;
 
-\ find a variable by its name in upper case
-( zname -- node )
-: YU-FIND-VAR
-    YU-VARS @
+\ Lists of variables and functions share their first two cells: next and name.
+( zname listhead -- node )
+: YU-FIND-IN
+    @
     BEGIN
         ( zname node )
         DUP <>0 IF
@@ -2382,20 +2474,22 @@ VARIABLE YU-VARS
     SWAP DROP
 ;
 
-\ set a variable; it takes over a string value
+\ set a variable in a list; it takes over a string value
 VARIABLE YU-VAR-NAME
 VARIABLE YU-VAR-NODE
+VARIABLE YU-VAR-LIST
 
-( value type zname -- )
-: YU-SETVAR
+( value type zname listhead -- )
+: YU-SET-IN
+    YU-VAR-LIST !
     YU-STRDUP YU-VAR-NAME !
     YU-VAR-NAME @ YU-UPCASE
-    YU-VAR-NAME @ YU-FIND-VAR YU-VAR-NODE !
+    YU-VAR-NAME @ YU-VAR-LIST @ YU-FIND-IN YU-VAR-NODE !
     YU-VAR-NODE @ =0 IF
         4 YU-CELLS-ALLOC YU-VAR-NODE !
-        YU-VARS @ YU-VAR-NODE @ !
+        YU-VAR-LIST @ @ YU-VAR-NODE @ !
         YU-VAR-NAME @ YU-VAR-NODE @ 8 + !
-        YU-VAR-NODE @ YU-VARS !
+        YU-VAR-NODE @ YU-VAR-LIST @ !
     ELSE
         YU-VAR-NAME @ XFREE
         YU-VAR-NODE @ 24 + @ YU-VT-STRING = IF
@@ -2407,10 +2501,63 @@ VARIABLE YU-VAR-NODE
     YU-VAR-NODE @ 16 + !
 ;
 
+\ set a global variable
+( value type zname -- )
+: YU-SETVAR
+    YU-VARS YU-SET-IN
+;
+
+( list -- )
+: YU-FREE-VARS
+    BEGIN
+        DUP <>0
+    WHILE
+        ( node )
+        DUP @ SWAP
+        ( next node )
+        DUP 24 + @ YU-VT-STRING = IF
+            DUP 16 + @ XFREE
+        THEN
+        DUP 8 + @ XFREE
+        XFREE
+    REPEAT
+    DROP
+;
+
+\ Variables of the running function, if any
+VARIABLE YU-LOCALS
+0 YU-LOCALS !
+VARIABLE YU-IN-FN
+FALSE YU-IN-FN !
+
+( zname -- bool )
+: YU-QUALIFIED?
+    BEGIN
+        DUP C@ <>0 OVER C@ 46 <> AND
+    WHILE
+        1+
+    REPEAT
+    C@ 46 =
+;
+
+\ the list in which a variable is set: qualified names are always global
+( zname -- listhead )
+: YU-SCOPE
+    YU-IN-FN @ IF
+        YU-QUALIFIED? IF YU-VARS ELSE YU-LOCALS THEN
+    ELSE
+        DROP YU-VARS
+    THEN
+;
+
 ( zname -- value type )
 : YU-LOAD
-    DUP YU-FIND-VAR
+    DUP DUP YU-SCOPE YU-FIND-IN
     ( zname node )
+    DUP =0 IF
+        \ not a local variable: try the global one
+        DROP DUP YU-VARS YU-FIND-IN
+    THEN
     DUP =0 IF
         DROP
         YU-RUN-FAILED @ UNLESS
@@ -2437,7 +2584,7 @@ VARIABLE YU-VAR-NODE
     YU-RUN-FAILED @ IF
         DROP YU-DROP-VALUE
     ELSE
-        YU-SETVAR
+        DUP YU-SCOPE YU-SET-IN
     THEN
 ;
 
@@ -2548,6 +2695,438 @@ VARIABLE YU-FOR-UP
 ( -- bool )
 : YU-HAS-FAILED? YU-RUN-FAILED @ ;
 
+\ Results of a function. A call leaves its values on the stack, followed by
+\ their number.
+64 ARRAY YU-RESULTS
+VARIABLE YU-NRESULTS
+32 CONSTANT YU-MAX-VALUES
+
+( value1 type1 ... valuen typen n -- )
+: YU-DROP-RESULTS
+    BEGIN
+        DUP >0
+    WHILE
+        1- -3 ROLL YU-DROP-VALUE
+    REPEAT
+    DROP
+;
+
+( value1 type1 ... valuen typen n -- )
+: YU-SET-RESULTS
+    DUP YU-MAX-VALUES > IF
+        YU-DROP-RESULTS
+        0 YU-NRESULTS !
+        Z" too many values" YU-RUN-ERROR
+        EXIT
+    THEN
+    DUP YU-NRESULTS !
+    BEGIN
+        DUP >0
+    WHILE
+        1-
+        ( value type i )
+        DUP 2 * CELLS YU-RESULTS +
+        ( value type i addr )
+        ROT OVER 8 + !
+        ROT SWAP !
+    REPEAT
+    DROP
+;
+
+( -- value1 type1 ... valuen typen n )
+: YU-GET-RESULTS
+    0
+    BEGIN
+        DUP YU-NRESULTS @ <
+    WHILE
+        DUP 2 * CELLS YU-RESULTS +
+        ( i addr )
+        DUP @ ROT ROT
+        ( value i addr )
+        8 + @ SWAP
+        1+
+    REPEAT
+    DROP
+    YU-NRESULTS @
+;
+
+\ an expression needs exactly one value
+( ... n -- value type )
+: YU-ONE-RESULT
+    DUP 1 = IF
+        DROP
+        EXIT
+    THEN
+    DUP =0 IF
+        Z" the function has no result" YU-RUN-ERROR
+    ELSE
+        Z" the function has more than one result" YU-RUN-ERROR
+    THEN
+    YU-DROP-RESULTS
+    0 YU-VT-INT
+;
+
+\ as many values as there are variables to assign them to
+( ... n wanted -- value1 type1 ... )
+: YU-TAKE-RESULTS
+    2DUP = IF
+        2DROP
+        EXIT
+    THEN
+    Z" the number of results doesn't match the variables" YU-RUN-ERROR
+    SWAP YU-DROP-RESULTS
+    BEGIN
+        DUP >0
+    WHILE
+        0 YU-VT-INT ROT 1-
+    REPEAT
+    DROP
+;
+
+\ print the results of a call statement, one per line
+( ... n -- )
+: YU-PRINT-RESULTS
+    YU-RUN-FAILED @ IF
+        YU-DROP-RESULTS
+        EXIT
+    THEN
+    YU-SET-RESULTS
+    0
+    BEGIN
+        DUP YU-NRESULTS @ <
+    WHILE
+        DUP 2 * CELLS YU-RESULTS +
+        DUP @ SWAP 8 + @
+        YU-PRINT-VALUE LF
+        1+
+    REPEAT
+    DROP
+;
+
+\ Built-in functions are FORTH words named YU-FN: and the function's name. They
+\ take values and their number, and leave results in the same form.
+( value1 type1 ... valuen typen n -- 0 )
+: YU-FN:PRINT
+    YU-SET-RESULTS
+    0
+    BEGIN
+        DUP YU-NRESULTS @ <
+    WHILE
+        DUP 2 * CELLS YU-RESULTS +
+        DUP @ SWAP 8 + @
+        ( i value type )
+        DUP YU-VT-STRING = IF
+            YU-RUN-FAILED @ IF
+                YU-DROP-VALUE
+            ELSE
+                YU-PRINT-VALUE
+                \ numbers are followed by a space anyway
+                DUP 1+ YU-NRESULTS @ < IF 32 EMIT THEN
+            THEN
+        ELSE
+            YU-RUN-FAILED @ IF
+                YU-DROP-VALUE
+            ELSE
+                YU-PRINT-VALUE
+            THEN
+        THEN
+        1+
+    REPEAT
+    DROP
+    YU-RUN-FAILED @ NOT IF LF THEN
+    0
+;
+
+\ The arguments of a call: value, type, and name or 0
+96 ARRAY YU-ARGV
+VARIABLE YU-ARGC
+
+( i -- addr )
+: YU-ARG 3 * CELLS YU-ARGV + ;
+
+( value1 type1 name1 ... valuen typen namen n -- )
+: YU-POP-ARGS
+    DUP YU-MAX-VALUES > IF
+        BEGIN
+            DUP >0
+        WHILE
+            1- SWAP DROP -3 ROLL YU-DROP-VALUE
+        REPEAT
+        YU-ARGC !
+        Z" too many arguments" YU-RUN-ERROR
+        EXIT
+    THEN
+    DUP YU-ARGC !
+    BEGIN
+        DUP >0
+    WHILE
+        1-
+        ( value type name i )
+        DUP YU-ARG
+        ROT OVER 16 + !
+        ( value type i addr )
+        ROT OVER 8 + !
+        ROT SWAP !
+    REPEAT
+    DROP
+;
+
+( -- )
+: YU-DROP-ARGS
+    BEGIN
+        YU-ARGC @ >0
+    WHILE
+        YU-ARGC DECR
+        YU-ARGC @ YU-ARG DUP @ SWAP 8 + @ YU-DROP-VALUE
+    REPEAT
+;
+
+\ a runtime error naming something
+( zname zbefore zafter -- )
+: YU-NAMED-ERROR
+    YU-RUN-FAILED @ IF
+        2DROP DROP
+        EXIT
+    THEN
+    TRUE YU-RUN-FAILED !
+    ." error in line " YU-RUN-LINE @ YU-PRINT-NUM ." : "
+    ROT ROT
+    Z. Z. Z. LF
+;
+
+\ Functions, kept in a list of nodes: next, name, number of parameters,
+\ parameters, body. A parameter is a name and the code of its default value or
+\ 0. A block of code is the address of the code, and the strings it refers to as
+\ a count and an array.
+VARIABLE YU-FUNCTIONS
+0 YU-FUNCTIONS !
+
+VARIABLE YU-DEPTH
+500 CONSTANT YU-MAX-DEPTH
+
+( fn i -- addr )
+: YU-PARAM 2 * CELLS SWAP 24 + @ + ;
+
+VARIABLE YU-NEWLOCALS
+VARIABLE YU-BIND-NAME
+
+\ find the parameter for argument i; 0 after an error
+( fn i -- fn zname )
+: YU-PARAM-NAME
+    DUP YU-ARG 16 + @
+    ( fn i argname )
+    DUP =0 IF
+        DROP
+        ( fn i )
+        OVER 16 + @ OVER > IF
+            OVER SWAP YU-PARAM @
+        ELSE
+            DROP
+            DUP 8 + @ Z" too many arguments for " Z" " YU-NAMED-ERROR
+            0
+        THEN
+        EXIT
+    THEN
+    YU-BIND-NAME !
+    DROP
+    ( fn )
+    0
+    BEGIN
+        ( fn j )
+        OVER 16 + @ OVER > IF
+            2DUP YU-PARAM @ YU-BIND-NAME @ YU-STRCMP <>0
+        ELSE
+            FALSE
+        THEN
+    WHILE
+        1+
+    REPEAT
+    ( fn j )
+    OVER 16 + @ OVER > IF
+        DROP YU-BIND-NAME @
+    ELSE
+        DROP
+        YU-BIND-NAME @ Z" there is no argument called " Z" " YU-NAMED-ERROR
+        0
+    THEN
+;
+
+\ make the variables for the arguments of a call
+( fn -- fn )
+: YU-BIND
+    0 YU-NEWLOCALS !
+    0
+    BEGIN
+        ( fn i )
+        DUP YU-ARGC @ <
+    WHILE
+        SWAP OVER
+        ( i fn i )
+        YU-PARAM-NAME
+        ( i fn zname )
+        DUP <>0 IF
+            DUP YU-NEWLOCALS YU-FIND-IN <>0 IF
+                Z" argument " Z"  is given twice" YU-NAMED-ERROR
+                0
+            THEN
+        THEN
+        ( i fn zname )
+        ROT
+        ( fn zname i )
+        DUP YU-ARG DUP @ SWAP 8 + @
+        ( fn zname i value type )
+        4 PICK <>0 IF
+            4 PICK YU-NEWLOCALS YU-SET-IN
+        ELSE
+            YU-DROP-VALUE
+        THEN
+        ( fn zname i )
+        SWAP DROP
+        1+
+    REPEAT
+    DROP
+    0 YU-ARGC !
+;
+
+\ give the parameters without an argument their default values
+( fn -- fn )
+: YU-DEFAULTS
+    0
+    BEGIN
+        ( fn j )
+        OVER 16 + @ OVER >
+    WHILE
+        2DUP YU-PARAM
+        ( fn j param )
+        DUP @ YU-LOCALS YU-FIND-IN =0 IF
+            DUP 8 + @ <>0 IF
+                8 + @ @ RUNCODE
+                ( fn j value type )
+                4 PICK 4 PICK YU-PARAM @ YU-LOCALS YU-SET-IN
+            ELSE
+                @ Z" argument " Z"  is missing" YU-NAMED-ERROR
+            THEN
+        ELSE
+            DROP
+        THEN
+        1+
+    REPEAT
+    DROP
+;
+
+\ The caller's variables and line are kept on the return stack.
+( fn -- value1 type1 ... valuen typen n )
+: YU-CALL-USER
+    YU-DEPTH @ YU-MAX-DEPTH >= IF
+        DROP YU-DROP-ARGS
+        Z" calls are nested too deeply" YU-RUN-ERROR
+        0
+        EXIT
+    THEN
+    YU-BIND
+    YU-LOCALS @ >R
+    YU-IN-FN @ >R
+    YU-RUN-LINE @ >R
+    YU-NEWLOCALS @ YU-LOCALS !
+    TRUE YU-IN-FN !
+    YU-DEPTH INCR
+    YU-DEFAULTS
+    0 YU-NRESULTS !
+    YU-RUN-FAILED @ UNLESS
+        DUP 32 + @ @ RUNCODE
+    THEN
+    DROP
+    YU-LOCALS @ YU-FREE-VARS
+    YU-DEPTH DECR
+    R> YU-RUN-LINE !
+    R> YU-IN-FN !
+    R> YU-LOCALS !
+    YU-RUN-FAILED @ IF
+        \ drop what the function may have returned
+        YU-GET-RESULTS YU-DROP-RESULTS
+        0 YU-NRESULTS !
+        0
+    ELSE
+        YU-GET-RESULTS
+    THEN
+;
+
+( zname -- value1 type1 ... valuen typen n )
+: YU-CALL-BUILTIN
+    0 YU-KWLEN !
+    DUP ZSTRLEN 24 <= IF
+        S" YU-FN:" YU-KW-APPEND
+        DUP DUP ZSTRLEN YU-KW-APPEND
+        YU-KWBUF YU-KWLEN @ FIND
+    ELSE
+        0
+    THEN
+    ( zname entry )
+    DUP =0 IF
+        DROP
+        Z" function " Z"  is not defined" YU-NAMED-ERROR
+        YU-DROP-ARGS
+        0
+        EXIT
+    THEN
+    ( zname entry )
+    0
+    BEGIN
+        DUP YU-ARGC @ <
+    WHILE
+        DUP YU-ARG 16 + @ <>0 IF
+            2DROP
+            Z" " Z"  takes no named arguments" YU-NAMED-ERROR
+            YU-DROP-ARGS
+            0
+            EXIT
+        THEN
+        1+
+    REPEAT
+    DROP
+    SWAP DROP
+    >CFA >R
+    0
+    BEGIN
+        DUP YU-ARGC @ <
+    WHILE
+        DUP YU-ARG
+        ( i addr )
+        DUP @ ROT ROT
+        8 + @ SWAP
+        1+
+    REPEAT
+    DROP
+    YU-ARGC @
+    0 YU-ARGC !
+    R> RUNCODE
+;
+
+\ call a function with the arguments on the stack
+( value1 type1 name1 ... n zname -- value1 type1 ... valuem typem m )
+: YU-INVOKE
+    >R
+    YU-POP-ARGS
+    R>
+    YU-RUN-FAILED @ IF
+        DROP YU-DROP-ARGS
+        0
+        EXIT
+    THEN
+    DUP YU-FUNCTIONS YU-FIND-IN
+    DUP <>0 IF
+        SWAP DROP
+        YU-CALL-USER
+    ELSE
+        DROP
+        YU-CALL-BUILTIN
+    THEN
+;
+
+\ marks the name of a named argument in the code
+( zname -- zname )
+: YU-ARG-NAME ;
+
 \ Code generator
 \ A tree is compiled into threaded code in a heap block, laid out like the body
 \ of a colon definition, and run with RUNCODE.
@@ -2609,6 +3188,12 @@ VARIABLE YU-GEN-FAILED
 'CFA YU-FOR-NEXT CONSTANT YU-CFA-FOR-NEXT
 'CFA YU-HAS-FAILED? CONSTANT YU-CFA-HAS-FAILED
 'CFA 2DROP CONSTANT YU-CFA-2DROP
+'CFA YU-INVOKE CONSTANT YU-CFA-INVOKE
+'CFA YU-ARG-NAME CONSTANT YU-CFA-ARG-NAME
+'CFA YU-ONE-RESULT CONSTANT YU-CFA-ONE-RESULT
+'CFA YU-TAKE-RESULTS CONSTANT YU-CFA-TAKE-RESULTS
+'CFA YU-SET-RESULTS CONSTANT YU-CFA-SET-RESULTS
+'CFA YU-PRINT-RESULTS CONSTANT YU-CFA-PRINT-RESULTS
 \ what the code field of a colon definition contains
 'CFA YU-EMIT-CELL @ CONSTANT YU-CFA-DOCOL
 
@@ -2883,6 +3468,90 @@ VARIABLE YU-GEN-CFA
     YU-GEN-CFA @ RUNCODE
 ;
 
+\ set while compiling a function
+VARIABLE YU-IN-DEF
+\ number of FOR loops around the current statement
+VARIABLE YU-FOR-DEPTH
+
+\ the name of a variable or function as used in code: upper case, without "::"
+( zname -- copy )
+: YU-VARNAME
+    DUP C@ 58 = IF 2 + THEN
+    YU-STRDUP DUP YU-UPCASE
+;
+
+\ compile a call, which leaves the results and their number
+( node -- )
+: YU-GEN-INVOKE
+    FALSE 0
+    BEGIN
+        ( node named i )
+        3 PICK YU-ASTN-NUM-BR + @ OVER >
+    WHILE
+        3 PICK OVER YU-BRANCH
+        ( node named i arg )
+        DUP YU-ASTN-TYPE + @ YU-NT-NAMEDARG = IF
+            DUP 0 YU-BRANCH YU-SUBGEN
+            YU-ASTN-DATA + @ YU-VARNAME YU-EMIT-STRING
+            YU-CFA-ARG-NAME YU-EMIT-CELL
+            SWAP DROP TRUE SWAP
+        ELSE
+            3 PICK IF
+                Z" a positional argument can't follow a named one" YU-GEN-ERROR
+            THEN
+            YU-SUBGEN
+            0 YU-EMIT-LIT
+        THEN
+        1+
+    REPEAT
+    ( node named i )
+    YU-EMIT-LIT
+    DROP
+    YU-ASTN-DATA + @ YU-VARNAME YU-EMIT-STRING
+    YU-CFA-INVOKE YU-EMIT-CELL
+;
+
+( node -- )
+: YU-GEN-RESULT
+    YU-IN-DEF @ =0 IF
+        DROP
+        Z" RESULT is only allowed in a function" YU-GEN-ERROR
+        EXIT
+    THEN
+    DUP YU-ASTN-NUM-BR + @ 1 = IF
+        DUP 0 YU-BRANCH YU-ASTN-TYPE + @ YU-NT-CALL =
+    ELSE
+        FALSE
+    THEN
+    IF
+        \ pass on all results of a single call
+        0 YU-BRANCH YU-GEN-INVOKE
+    ELSE
+        0
+        BEGIN
+            ( node i )
+            OVER YU-ASTN-NUM-BR + @ OVER >
+        WHILE
+            2DUP YU-BRANCH YU-SUBGEN
+            1+
+        REPEAT
+        YU-EMIT-LIT
+        DROP
+    THEN
+    YU-CFA-SET-RESULTS YU-EMIT-CELL
+    \ remove what the surrounding FOR loops keep on the stack
+    YU-FOR-DEPTH @
+    BEGIN
+        DUP >0
+    WHILE
+        YU-CFA-2DROP YU-EMIT-CELL
+        YU-CFA-2DROP YU-EMIT-CELL
+        1-
+    REPEAT
+    DROP
+    YU-CFA-EXIT YU-EMIT-CELL
+;
+
 \ compile a condition and a jump taken when it's false, returning the index of
 \ the target cell
 ( node -- index )
@@ -3021,7 +3690,7 @@ VARIABLE YU-BODY
     DUP 2 YU-BRANCH YU-SUBGEN
     DUP 3 YU-BRANCH YU-SUBGEN
     DUP YU-ASTN-DATA + @ YU-KW:DOWNTO = YU-EMIT-LIT
-    DUP 0 YU-BRANCH YU-ASTN-DATA + @ YU-STRDUP DUP YU-UPCASE
+    DUP 0 YU-BRANCH YU-ASTN-DATA + @ YU-VARNAME
     DUP YU-EMIT-STRING
     YU-CFA-FOR-PREP YU-EMIT-CELL
     ( node name )
@@ -3034,7 +3703,9 @@ VARIABLE YU-BODY
     YU-CFA-FOR-TEST YU-EMIT-CELL
     YU-CFA-CONDJUMP YU-EMIT-JUMP
     ( node name breaks continues top exit )
+    YU-FOR-DEPTH INCR
     6 PICK 4 YU-BRANCH YU-GEN-BODY
+    YU-FOR-DEPTH DECR
     YU-CODE @
     ( node name breaks continues top exit next )
     YU-RUN-LINE @ YU-EMIT-LIT
@@ -3075,6 +3746,11 @@ VARIABLE YU-BODY
     YU-CFA-SET-LINE YU-EMIT-CELL
     0 YU-BRANCH
     ( child )
+    DUP YU-ASTN-TYPE + @ YU-NT-CALL = IF
+        YU-GEN-INVOKE
+        YU-CFA-PRINT-RESULTS YU-EMIT-CELL
+        EXIT
+    THEN
     DUP YU-SUBGEN
     \ an expression leaves a value to be printed
     YU-ASTN-TYPE + @ YU-NT-ASSIGN < IF
@@ -3102,7 +3778,7 @@ VARIABLE YU-BODY
     THEN
     DUP YU-NT-NAME = IF
         DROP
-        YU-ASTN-DATA + @ YU-STRDUP DUP YU-UPCASE YU-EMIT-STRING
+        YU-ASTN-DATA + @ YU-VARNAME YU-EMIT-STRING
         YU-CFA-LOAD YU-EMIT-CELL
         EXIT
     THEN
@@ -3134,16 +3810,28 @@ VARIABLE YU-BODY
     THEN
     DUP YU-NT-ASSIGN = IF
         DROP
-        \ first all values, so that "a, b = b, a" swaps
-        DUP YU-ASTN-DATA + @
-        ( node i )
-        BEGIN
-            OVER YU-ASTN-NUM-BR + @ OVER >
-        WHILE
-            2DUP YU-BRANCH YU-GEN
-            1+
-        REPEAT
-        DROP
+        DUP YU-ASTN-DATA + @ 1 > IF
+            YU-HAS-ONE-CALL?
+        ELSE
+            FALSE
+        THEN
+        IF
+            \ all values come from one call
+            DUP DUP YU-ASTN-DATA + @ YU-BRANCH YU-GEN-INVOKE
+            DUP YU-ASTN-DATA + @ YU-EMIT-LIT
+            YU-CFA-TAKE-RESULTS YU-EMIT-CELL
+        ELSE
+            \ first all values, so that "a, b = b, a" swaps
+            DUP YU-ASTN-DATA + @
+            ( node i )
+            BEGIN
+                OVER YU-ASTN-NUM-BR + @ OVER >
+            WHILE
+                2DUP YU-BRANCH YU-GEN
+                1+
+            REPEAT
+            DROP
+        THEN
         \ then store them, the last one first as it's on top
         DUP YU-ASTN-DATA + @
         BEGIN
@@ -3151,7 +3839,7 @@ VARIABLE YU-BODY
         WHILE
             1-
             2DUP YU-BRANCH YU-ASTN-DATA + @
-            YU-STRDUP DUP YU-UPCASE YU-EMIT-STRING
+            YU-VARNAME YU-EMIT-STRING
             YU-CFA-STORE YU-EMIT-CELL
         REPEAT
         2DROP
@@ -3169,8 +3857,20 @@ VARIABLE YU-BODY
         Z" YU-R" YU-EMIT-OPERATOR
         EXIT
     THEN
+    DUP YU-NT-CALL = IF
+        DROP
+        YU-GEN-INVOKE
+        YU-CFA-ONE-RESULT YU-EMIT-CELL
+        EXIT
+    THEN
+    DUP YU-NT-RESULT = IF DROP YU-GEN-RESULT EXIT THEN
+    DUP YU-NT-FUNCTION = IF
+        2DROP
+        Z" FUNCTION is only allowed at the top level" YU-GEN-ERROR
+        EXIT
+    THEN
     2DROP
-    Z" calls and arrays are not supported yet" YU-GEN-ERROR
+    Z" arrays are not supported yet" YU-GEN-ERROR
 ;
 
 'CFA YU-GEN YU-GEN-CFA !
@@ -3190,18 +3890,190 @@ VARIABLE YU-BODY
     0 YU-LOOP-DEPTH !
 ;
 
+( -- )
+: YU-BEGIN-CODE
+    YU-CODE-RESET
+    \ the code field of a colon definition
+    YU-CFA-DOCOL YU-EMIT-CELL
+;
+
+( -- )
+: YU-END-CODE
+    YU-CFA-EXIT YU-EMIT-CELL
+    YU-RESOLVE-JUMPS
+;
+
+\ take the compiled code and its strings out of the buffers, as a block
+( -- block )
+: YU-DETACH
+    3 YU-CELLS-ALLOC
+    YU-CODE 16 + @ OVER !
+    YU-OWNED @ OVER 8 + !
+    YU-OWNED 16 + @ OVER 16 + !
+    0 YU-CODE !  0 YU-CODE 8 + !  0 YU-CODE 16 + !
+    0 YU-OWNED !  0 YU-OWNED 8 + !  0 YU-OWNED 16 + !
+;
+
+( block -- )
+: YU-FREE-BLOCK
+    DUP =0 IF
+        DROP
+        EXIT
+    THEN
+    DUP @ XFREE
+    DUP 8 + @
+    BEGIN
+        ( block i )
+        DUP >0
+    WHILE
+        1-
+        2DUP CELLS SWAP 16 + @ + @ XFREE
+    REPEAT
+    DROP
+    DUP 16 + @ XFREE
+    XFREE
+;
+
+\ free the parameters and body of a function
+( fn -- )
+: YU-FREE-FUNCTION
+    0
+    BEGIN
+        ( fn i )
+        OVER 16 + @ OVER >
+    WHILE
+        2DUP YU-PARAM
+        DUP @ XFREE
+        8 + @ YU-FREE-BLOCK
+        1+
+    REPEAT
+    DROP
+    DUP 24 + @ XFREE
+    32 + @ YU-FREE-BLOCK
+;
+
+VARIABLE YU-DEF-NODE
+VARIABLE YU-DEF-COUNT
+VARIABLE YU-DEF-PARAMS
+VARIABLE YU-DEF-BODY
+
+\ compile parameter number i of the function being defined
+( i -- )
+: YU-DEFINE-PARAM
+    DUP 2 * CELLS YU-DEF-PARAMS @ +
+    ( i entry )
+    SWAP YU-DEF-NODE @ SWAP YU-BRANCH
+    ( entry pnode )
+    DUP YU-ASTN-DATA + @ YU-STRDUP DUP YU-UPCASE
+    ( entry pnode zname )
+    3 PICK !
+    DUP YU-ASTN-NUM-BR + @ >0 IF
+        YU-BEGIN-CODE
+        0 YU-BRANCH YU-GEN
+        YU-END-CODE
+        YU-DETACH
+    ELSE
+        DROP 0
+    THEN
+    SWAP 8 + !
+;
+
+\ compile a function and add it to the list
+( node -- )
+: YU-DEFINE
+    YU-DEF-NODE !
+    YU-DEF-NODE @ YU-ASTN-NUM-BR + @ 1- YU-DEF-COUNT !
+    YU-DEF-COUNT @ 1+ 2 * YU-CELLS-ALLOC YU-DEF-PARAMS !
+    TRUE YU-IN-DEF !
+    0
+    BEGIN
+        DUP YU-DEF-COUNT @ <
+    WHILE
+        DUP YU-DEFINE-PARAM
+        \ the name must differ from those before
+        0
+        BEGIN
+            ( i j )
+            2DUP >
+        WHILE
+            DUP 2 * CELLS YU-DEF-PARAMS @ + @
+            3 PICK 2 * CELLS YU-DEF-PARAMS @ + @
+            YU-STRCMP =0 IF
+                Z" two parameters have the same name" YU-GEN-ERROR
+            THEN
+            1+
+        REPEAT
+        DROP
+        1+
+    REPEAT
+    DROP
+    YU-BEGIN-CODE
+    YU-DEF-NODE @ YU-DEF-COUNT @ YU-BRANCH YU-GEN
+    \ falling off the end gives no results
+    0 YU-EMIT-LIT
+    YU-CFA-SET-RESULTS YU-EMIT-CELL
+    YU-END-CODE
+    YU-DETACH YU-DEF-BODY !
+    FALSE YU-IN-DEF !
+    \ make a node, as a new one or to replace the old definition
+    5 YU-CELLS-ALLOC
+    ( fn )
+    0 OVER !
+    YU-DEF-NODE @ YU-ASTN-DATA + @ YU-VARNAME OVER 8 + !
+    YU-DEF-COUNT @ OVER 16 + !
+    YU-DEF-PARAMS @ OVER 24 + !
+    YU-DEF-BODY @ OVER 32 + !
+    YU-GEN-FAILED @ IF
+        DUP YU-FREE-FUNCTION
+        DUP 8 + @ XFREE
+        XFREE
+        EXIT
+    THEN
+    DUP 8 + @ YU-FUNCTIONS YU-FIND-IN
+    ( fn old )
+    DUP <>0 IF
+        \ keep the old node in the list, with the new content
+        DUP YU-FREE-FUNCTION
+        OVER 16 + @ OVER 16 + !
+        OVER 24 + @ OVER 24 + !
+        OVER 32 + @ OVER 32 + !
+        DROP
+        DUP 8 + @ XFREE
+        XFREE
+    ELSE
+        DROP
+        YU-FUNCTIONS @ OVER !
+        YU-FUNCTIONS !
+    THEN
+;
+
+( node -- bool )
+: YU-IS-DEFINITION?
+    DUP YU-ASTN-TYPE + @ YU-NT-STMT = IF
+        0 YU-BRANCH YU-ASTN-TYPE + @ YU-NT-FUNCTION =
+    ELSE
+        DROP FALSE
+    THEN
+;
+
 \ compile a tree into code. The code of an expression leaves its value, that of
 \ a statement leaves nothing.
 ( node -- bool )
 : YU-COMPILE
-    YU-CODE-RESET
     FALSE YU-GEN-FAILED !
+    FALSE YU-IN-DEF !
+    0 YU-FOR-DEPTH !
     YU-TOK-LINE @ YU-RUN-LINE !
-    \ the code field of a colon definition
-    YU-CFA-DOCOL YU-EMIT-CELL
-    YU-GEN
-    YU-CFA-EXIT YU-EMIT-CELL
-    YU-RESOLVE-JUMPS
+    DUP YU-IS-DEFINITION? IF
+        \ define the function now; there's nothing to run
+        DUP YU-ASTN-DATA + @ YU-RUN-LINE !
+        0 YU-BRANCH YU-DEFINE
+        YU-BEGIN-CODE
+    ELSE
+        YU-BEGIN-CODE
+        YU-GEN
+    THEN
+    YU-END-CODE
     YU-GEN-FAILED @ NOT
 ;
 
@@ -3217,7 +4089,8 @@ VARIABLE YU-BODY
 : YU-TAKES-STRING?
     DUP YU-CFA-STRING-LIT = OVER YU-CFA-LOAD = OR OVER YU-CFA-STORE = OR
     OVER YU-CFA-FOR-PREP = OR OVER YU-CFA-FOR-TEST = OR
-    SWAP YU-CFA-FOR-NEXT = OR
+    OVER YU-CFA-FOR-NEXT = OR OVER YU-CFA-INVOKE = OR
+    SWAP YU-CFA-ARG-NAME = OR
 ;
 
 ( cfa -- )

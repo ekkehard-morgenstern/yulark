@@ -63,8 +63,8 @@ error in line 63: NOT needs an integer
 error in line 64: AND needs two integers
 error in line 65: - needs a number
 error in line 66: variable NOTHING is not set
-error in line 68: calls and arrays are not supported yet
-error in line 69: calls and arrays are not supported yet
+error in line 68: function F is not defined
+error in line 69: arrays are not supported yet
 error in line 70: ADDROF is not supported yet
 error in line 71: number too large
 error in line 72: bad digit in number
