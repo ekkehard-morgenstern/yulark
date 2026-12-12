@@ -307,91 +307,53 @@ VARIABLE YU-IS-A-TTY
     THEN
 ;
 
-\ function to fill the trough
-: YU-FILL-TROUGH
-    YU-TR-FILL @ YU-TR-SIZE-UPB < IF
-        BEGIN
-            \ read character
-            YU-RDCH
-            ( char )
-            \ test if it's EOF
-            DUP ?EOF
-            ( char eof )
-            \ or if it's a linefeed in TTY mode
-            OVER 10 = YU-IS-A-TTY @ AND NOR
-            ( char noteof )
-            \ get fill state of trough
-            YU-TR-FILL @
-            ( char noteof fill )
-            SWAP
-            ( char fill noteof )
-            \ check limit
-            OVER YU-TR-SIZE-UPB <
-            ( char fill noteof noteob )
-            AND
-        WHILE
-            ( char fill )
-            \ store character at trough position
-            YU-TROUGH + C!
-            ( )
-            \ increment fill count
-            YU-TR-FILL INCR
-        REPEAT
-        ( char fill )
-        SWAP
-        ( fill char )
-        \ see if last character wasn't a EOF
-        DUP ?EOF UNLESS
-            \ yes, it wasn't, put it in putback buffer
-            YU-PUTBACK !
-            ( fill )
-        ELSE
-            \ nope, it was EOF, not needed
-            DROP
-            ( fill)
-        THEN
-        ( fill )
-        \ finished, buffer filled, add NUL byte
-        0 SWAP
-        ( 0 fill )
-        YU-TROUGH + C!
-        ( )
-    THEN
+\ terminate the trough content with a NUL byte
+: YU-TR-TERMINATE
+    0 YU-TROUGH YU-TR-FILL @ + C!
 ;
 
-\ check if trough is empty
-( -- bool )
-: ?YU-TROUGH-EMPTY
-    YU-TROUGH C@ =0 IF
-        \ yes, attempt to read a character
+\ function to fill the trough
+\ At a terminal, it stops after a linefeed, otherwise when the trough is full.
+\ It stops at the end of the input in either case.
+: YU-FILL-TROUGH
+    BEGIN
+        YU-TR-FILL @ YU-TR-SIZE-UPB <
+    WHILE
+        \ read character
         YU-RDCH
         ( char )
-        DUP ?EOF UNLESS
-            \ not EOF: check if it's a linefeed
-            ( char )
-            DUP 10 = IF
-                ( char )
-                \ yes, consume
-                DROP
-            ELSE
-                ( char )
-                \ no, put back
-                YU-PUTBACK !
-            THEN
-            ( )
-            \ refill trough
-            YU-FILL-TROUGH
-            \ check if it's still empty
-            YU-TROUGH C@ =0
-        ELSE
-            \ EOF
+        DUP ?EOF IF
             DROP
-            TRUE
+            YU-TR-TERMINATE
+            EXIT
         THEN
-    ELSE
-        \ buffer not empty
-        FALSE
+        \ store character at trough position
+        DUP YU-TROUGH YU-TR-FILL @ + C!
+        YU-TR-FILL INCR
+        ( char )
+        10 = YU-IS-A-TTY @ AND IF
+            YU-TR-TERMINATE
+            EXIT
+        THEN
+    REPEAT
+    YU-TR-TERMINATE
+;
+
+\ make sure that there is something in the trough
+\ returns FALSE at the end of the input
+( -- bool )
+: YU-REFILL
+    YU-TR-FILL @ =0 IF
+        YU-RDCH
+        ( char )
+        DUP ?EOF IF
+            DROP
+        ELSE
+            YU-PUTBACK !
+            YU-FILL-TROUGH
+        THEN
     THEN
+    YU-TR-FILL @ <>0
 ;
 
 \ take a bite from the trough
@@ -481,33 +443,76 @@ VARIABLE YU-IS-A-TTY
     YU-TR-FILL @ SWAP - YU-TR-FILL !
 ;
 
-\ skip whitespace
-: YU-EAT-WHTSPC
-    \ first, see if buffer is empty
-    ?YU-TROUGH-EMPTY UNLESS
-        \ nope, attempt to match whitespace
-        YU-RE-WHTSPC YU-TROUGH YU-TR-FILL @ 1 0 REEXEC
-        ( matches )
-        DUP <>0 IF
-            DUP 0 CELLS + @
-            ( matches so )
-            OVER 1 CELLS + @
-            ( matches so eo )
-            ROT
-            ( so eo matches )
-            XFREE
-            ( so eo )
-            SWAP
-            ( eo so )
-            DROP
-            ( length )
-            \ bite off that part and discard it
-            YU-CHUCK
-        ELSE
-            ( 0 )
-            DROP
-        THEN
+\ remove the white space at the front of the trough, up to a linefeed
+\ returns the number of characters removed
+( -- length )
+: YU-CHUCK-BLANKS
+    YU-RE-WHTSPC YU-TROUGH YU-TR-FILL @ 1 0 REEXEC
+    ( matches )
+    DUP <>0 IF
+        DUP 1 CELLS + @
+        ( matches eo )
+        SWAP XFREE
+        ( eo )
+        0
+        ( eo length )
+        BEGIN
+            DUP YU-TROUGH + C@ 10 <>
+            ( eo length bool )
+            3 PICK 3 PICK > AND
+        WHILE
+            1+
+        REPEAT
+        SWAP DROP
+        ( length )
+        DUP YU-CHUCK
     THEN
+    ( length )
+;
+
+\ skip white space within a line
+\ Afterwards the trough starts with a token or a linefeed, and holds as much
+\ of the input as fits. It's only empty at the end of the input.
+: YU-EAT-BLANKS
+    BEGIN
+        YU-REFILL IF
+            \ a terminal is read line by line, other input fills the trough
+            YU-IS-A-TTY @ UNLESS
+                YU-FILL-TROUGH
+            THEN
+            \ repeat as long as there was something to skip
+            YU-CHUCK-BLANKS =0
+        ELSE
+            TRUE
+        THEN
+        ( done )
+    UNTIL
+;
+
+\ skip white space, including linefeeds
+: YU-EAT-WHTSPC
+    BEGIN
+        YU-EAT-BLANKS
+        YU-TROUGH C@ 10 = IF
+            1 YU-CHUCK
+            FALSE
+        ELSE
+            TRUE
+        THEN
+        ( done )
+    UNTIL
+;
+
+\ number of characters before the first linefeed in the trough
+( -- length )
+: YU-LINE-LENGTH
+    0
+    BEGIN
+        DUP YU-TR-FILL @ <
+        OVER YU-TROUGH + C@ 10 <> AND
+    WHILE
+        1+
+    REPEAT
 ;
 
 \ potentially eat token from trough
@@ -518,8 +523,8 @@ VARIABLE YU-IS-A-TTY
     \ first, eat all leading whitespace in the trough
     YU-EAT-WHTSPC
     ( regex )
-    \ attempt to match regex
-    YU-TROUGH YU-TR-FILL @ 1 0 REEXEC
+    \ attempt to match regex, within the current line only
+    YU-TROUGH YU-LINE-LENGTH 1 0 REEXEC
     ( matches )
     DUP <>0 IF
         DUP 0 CELLS + @
@@ -633,6 +638,350 @@ VARIABLE YU-IS-A-TTY
 \       USR-CLS-33 -> ( 'MyClass', 'CLS' )
 \ these cooked identifiers can then be used in YULARK FORTH code.
 ( ... )
+
+\ Lexer
+\ YU-NEXT-TOKEN reads one token and makes it the current token. A parser looks
+\ at the current token to decide what to do, so it has one token of lookahead.
+
+\ token types
+0 CONSTANT YU-TT-EOF
+1 CONSTANT YU-TT-IDENT
+2 CONSTANT YU-TT-KEYWORD
+3 CONSTANT YU-TT-NUMBER
+4 CONSTANT YU-TT-STRING
+5 CONSTANT YU-TT-OPERATOR
+6 CONSTANT YU-TT-ERROR
+\ a line break, which ends a statement
+7 CONSTANT YU-TT-NEWLINE
+
+\ Keyword ids. The first 58 are numbered as in keyword.hpp. A name ending in
+\ "(" is only a keyword when a parenthesis follows it directly.
+1 CONSTANT YU-KW:AGAIN
+2 CONSTANT YU-KW:ARRAY
+3 CONSTANT YU-KW:ASSOC
+4 CONSTANT YU-KW:BREAK
+5 CONSTANT YU-KW:CALL
+6 CONSTANT YU-KW:CASE
+7 CONSTANT YU-KW:CLASS
+8 CONSTANT YU-KW:COMMAND
+9 CONSTANT YU-KW:CONST
+10 CONSTANT YU-KW:CONTINUE
+11 CONSTANT YU-KW:DATABASE
+12 CONSTANT YU-KW:DEFAULT
+13 CONSTANT YU-KW:DEFINE
+14 CONSTANT YU-KW:DELETE
+15 CONSTANT YU-KW:DESTROY
+16 CONSTANT YU-KW:DOWNTO
+17 CONSTANT YU-KW:DYNAMIC
+18 CONSTANT YU-KW:ELSE
+19 CONSTANT YU-KW:END
+20 CONSTANT YU-KW:ENDIF
+21 CONSTANT YU-KW:ENUM
+22 CONSTANT YU-KW:EVER
+23 CONSTANT YU-KW:EXPORT
+24 CONSTANT YU-KW:EXTENDS
+25 CONSTANT YU-KW:FOR
+26 CONSTANT YU-KW:FOREVER
+27 CONSTANT YU-KW:FROM
+28 CONSTANT YU-KW:FROM_JSON(
+29 CONSTANT YU-KW:FUNCTION
+30 CONSTANT YU-KW:GOSUB
+31 CONSTANT YU-KW:GOTO
+32 CONSTANT YU-KW:HTTP(
+33 CONSTANT YU-KW:IF
+34 CONSTANT YU-KW:IFDEF
+35 CONSTANT YU-KW:IFNDEF
+36 CONSTANT YU-KW:IMPLEMENTS
+37 CONSTANT YU-KW:IMPORT
+38 CONSTANT YU-KW:IN
+39 CONSTANT YU-KW:INCLUDE
+40 CONSTANT YU-KW:INIT
+41 CONSTANT YU-KW:INSERT(
+42 CONSTANT YU-KW:LET
+43 CONSTANT YU-KW:NEW
+44 CONSTANT YU-KW:PROPERTY
+45 CONSTANT YU-KW:REPEAT
+46 CONSTANT YU-KW:RESULT
+47 CONSTANT YU-KW:RETURN
+48 CONSTANT YU-KW:SELECT
+49 CONSTANT YU-KW:STATUS
+50 CONSTANT YU-KW:STEP
+51 CONSTANT YU-KW:SWITCH
+52 CONSTANT YU-KW:TO
+53 CONSTANT YU-KW:TO_JSON(
+54 CONSTANT YU-KW:UNTIL
+55 CONSTANT YU-KW:UPDATE
+56 CONSTANT YU-KW:VERBATIM
+57 CONSTANT YU-KW:WEND
+58 CONSTANT YU-KW:WHILE
+
+\ operators written as words
+59 CONSTANT YU-KW:ADDROF
+60 CONSTANT YU-KW:AND
+61 CONSTANT YU-KW:LSH
+62 CONSTANT YU-KW:MOD
+63 CONSTANT YU-KW:NAND
+64 CONSTANT YU-KW:NOR
+65 CONSTANT YU-KW:NOT
+66 CONSTANT YU-KW:OR
+67 CONSTANT YU-KW:RSH
+68 CONSTANT YU-KW:XNOR
+69 CONSTANT YU-KW:XOR
+
+\ operators and punctuation
+101 CONSTANT YU-OP:+
+102 CONSTANT YU-OP:-
+103 CONSTANT YU-OP:*
+104 CONSTANT YU-OP:**
+105 CONSTANT YU-OP:/
+106 CONSTANT YU-OP:=
+107 CONSTANT YU-OP:<>
+108 CONSTANT YU-OP:<
+109 CONSTANT YU-OP:<=
+110 CONSTANT YU-OP:>
+111 CONSTANT YU-OP:>=
+112 CONSTANT YU-OP:(
+113 CONSTANT YU-OP:)
+114 CONSTANT YU-OP:[
+115 CONSTANT YU-OP:]
+116 CONSTANT YU-OP:,
+117 CONSTANT YU-OP:.
+118 CONSTANT YU-OP:..
+119 CONSTANT YU-OP::
+120 CONSTANT YU-OP:::
+
+: YU-RE-OP RE/ ^(\*\*|<>|<=|>=|::|\.\.|\/|[-+*=<>()]|\[|\]|,|\.|:)/ ;
+
+\ the current token
+VARIABLE YU-TOK-TYPE
+\ keyword or operator id, else 0
+VARIABLE YU-TOK-ID
+\ text of the token as found in the input, 0 for a line break and at the end
+\ of the input
+\ It's freed by the next call of YU-NEXT-TOKEN, so copy it to keep it.
+VARIABLE YU-TOK-TEXT
+\ line on which the token starts
+VARIABLE YU-TOK-LINE
+
+\ buffer for the name of the constant holding a keyword or operator id
+8 ARRAY YU-KWBUF
+VARIABLE YU-KWLEN
+
+\ append a character to the name
+( char -- )
+: YU-KW-PUTCH
+    YU-KWBUF YU-KWLEN @ + C!
+    YU-KWLEN INCR
+;
+
+\ append a string to the name, converted to upper case
+( addr len -- )
+: YU-KW-APPEND
+    BEGIN
+        DUP >0
+    WHILE
+        ( addr len )
+        OVER C@ >UPPER YU-KW-PUTCH
+        1- SWAP 1+ SWAP
+    REPEAT
+    2DROP
+;
+
+\ look up the name and return its id, or 0 if there's no such constant
+( -- id )
+: YU-KW-FIND
+    YU-KWBUF YU-KWLEN @ FIND
+    DUP <>0 IF
+        >CFA RUNCODE
+    THEN
+;
+
+\ keyword id of an identifier, or 0 if it isn't a keyword
+( zaddr -- id )
+: YU-KEYWORD-ID
+    DUP ZSTRLEN
+    ( zaddr len )
+    \ longer names than this can't be keywords
+    DUP 24 > IF
+        2DROP
+        0
+        EXIT
+    THEN
+    0 YU-KWLEN !
+    S" YU-KW:" YU-KW-APPEND
+    YU-KW-APPEND
+    ( )
+    \ try the form with parenthesis first, if one follows
+    YU-TROUGH C@ 40 = IF
+        40 YU-KW-PUTCH
+        YU-KW-FIND
+        ( id )
+        DUP <>0 IF
+            EXIT
+        THEN
+        DROP
+        YU-KWLEN DECR
+    THEN
+    YU-KW-FIND
+;
+
+\ id of an operator
+( zaddr -- id )
+: YU-OPERATOR-ID
+    0 YU-KWLEN !
+    S" YU-OP:" YU-KW-APPEND
+    DUP ZSTRLEN YU-KW-APPEND
+    YU-KW-FIND
+;
+
+\ TRUE while no token has been read on the current line
+VARIABLE YU-AT-BOL
+TRUE YU-AT-BOL !
+
+\ what starts a comment line
+: YU-RE-COMMENT RE/ ^(#|;|--|\/\/|\*)/ ;
+
+\ discard input up to, but not including, the next linefeed
+: YU-CHUCK-LINE
+    BEGIN
+        YU-LINE-LENGTH YU-CHUCK
+        \ a long line continues beyond what the trough holds
+        YU-REFILL IF
+            YU-TROUGH C@ 10 =
+        ELSE
+            TRUE
+        THEN
+        ( done )
+    UNTIL
+;
+
+\ if the trough starts with a comment marker, discard the rest of the line
+: YU-EAT-COMMENT
+    \ there's nothing to do at a linefeed or at the end of the input
+    YU-TR-FILL @ <>0 YU-TROUGH C@ 10 <> AND IF
+        YU-RE-COMMENT YU-TROUGH-EAT?
+        ( zaddr )
+        DUP <>0 IF
+            XFREE
+            YU-CHUCK-LINE
+        ELSE
+            DROP
+        THEN
+    THEN
+;
+
+\ line number of the character at the front of the trough
+\ This is the number of lines read, less those still waiting to be processed.
+( -- line )
+: YU-FRONT-LINE
+    YU-LINE# @ 1+
+    YU-PUTBACK @ 10 = IF
+        1-
+    THEN
+    YU-TR-FILL @
+    ( line index )
+    BEGIN
+        DUP >0
+    WHILE
+        1-
+        DUP YU-TROUGH + C@ 10 = IF
+            SWAP 1- SWAP
+        THEN
+    REPEAT
+    DROP
+;
+
+\ Start lexing: discard the rest of the current line, so that the following
+\ line is line 1.
+: YU-LEX-BEGIN
+    BEGIN
+        YU-RDCH
+        ( char )
+        DUP ?EOF OVER 10 = OR
+    UNTIL
+    DROP
+    0 YU-LINE# !
+    0 YU-TR-FILL !
+    0 YU-TROUGH C!
+    TRUE YU-AT-BOL !
+;
+
+\ read the next token and make it the current one
+: YU-NEXT-TOKEN
+    YU-TOK-TEXT @ DUP <>0 IF
+        XFREE
+    ELSE
+        DROP
+    THEN
+    0 YU-TOK-TEXT !
+    0 YU-TOK-ID !
+    YU-EAT-BLANKS
+    \ a comment line reads like an empty one
+    YU-AT-BOL @ IF
+        YU-EAT-COMMENT
+    THEN
+    FALSE YU-AT-BOL !
+    YU-FRONT-LINE YU-TOK-LINE !
+    YU-TR-FILL @ =0 IF
+        YU-TT-EOF YU-TOK-TYPE !
+        EXIT
+    THEN
+    YU-TROUGH C@ 10 = IF
+        1 YU-CHUCK
+        YU-TT-NEWLINE YU-TOK-TYPE !
+        TRUE YU-AT-BOL !
+        EXIT
+    THEN
+    YU-EAT-IDENT DUP <>0 IF
+        ( zaddr )
+        DUP YU-TOK-TEXT !
+        YU-KEYWORD-ID
+        ( id )
+        DUP YU-TOK-ID !
+        IF YU-TT-KEYWORD ELSE YU-TT-IDENT THEN
+        YU-TOK-TYPE !
+    ELSE
+        DROP
+        YU-EAT-NUM DUP <>0 IF
+            YU-TOK-TEXT !
+            YU-TT-NUMBER YU-TOK-TYPE !
+        ELSE
+            DROP
+            YU-EAT-STR DUP <>0 IF
+                YU-TOK-TEXT !
+                YU-TT-STRING YU-TOK-TYPE !
+            ELSE
+                DROP
+                YU-RE-OP YU-TROUGH-EAT? DUP <>0 IF
+                    DUP YU-TOK-TEXT !
+                    YU-OPERATOR-ID YU-TOK-ID !
+                    YU-TT-OPERATOR YU-TOK-TYPE !
+                ELSE
+                    DROP
+                    \ no token starts like this: take one character
+                    1 YU-CHOMP YU-TOK-TEXT !
+                    YU-TT-ERROR YU-TOK-TYPE !
+                THEN
+            THEN
+        THEN
+    THEN
+    \ a token filling the whole trough may continue beyond it
+    YU-TOK-TEXT @ ZSTRLEN YU-TR-SIZE-UPB >= IF
+        YU-TT-ERROR YU-TOK-TYPE !
+        0 YU-TOK-ID !
+    THEN
+;
+
+\ print the current token: line, type, id and text
+: YU-TOK-PRINT
+    YU-TOK-LINE @ . YU-TOK-TYPE @ . YU-TOK-ID @ .
+    YU-TOK-TEXT @ DUP <>0 IF
+        Z.
+    ELSE
+        DROP
+    THEN
+    LF
+;
 
 : YU-BANNER
     YU-IS-A-TTY @ IF

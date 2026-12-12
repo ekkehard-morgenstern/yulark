@@ -12,23 +12,89 @@ in `../language.txt`.
 |---|---|
 | Character input with putback and line counting | present |
 | Ring buffer of the last 63 characters read | present |
-| Tokenizer for identifiers, numbers, strings, white space | present |
+| Lexer: identifiers, keywords, numbers, strings, operators | present |
 | Syntax tree nodes (create, add branch, delete) | present; not yet used |
 | Parser | not written (`YU-EXPR-CFA` is reserved for the expression parser) |
 | Code generation | not written |
-| Keywords, operators, punctuation | no tokenizer words yet |
 
 Loading `test_yulark` therefore gives you a FORTH prompt with the `YU-*` words
 available, not a YULARK interpreter.
 
-## Tokenizer
+## Lexer
 
-Input characters are collected in the "trough" (`YU-TROUGH`, up to 1023
-characters) and matched against regular expressions from the front. When input
-is a terminal the trough is filled up to a line end; otherwise it takes as much
-as fits.
+`YU-NEXT-TOKEN` reads one token and makes it the current one. A parser decides
+what to do by looking at the current token, so it has one token of lookahead.
 
-Each of these words skips white space, then returns a heap copy of the token
+| Word | Meaning |
+|---|---|
+| `YU-LEX-BEGIN` | discard the rest of the current line; the next one is line 1 |
+| `YU-NEXT-TOKEN` | advance to the next token |
+| `YU-TOK-TYPE` | variable: token type |
+| `YU-TOK-ID` | variable: keyword or operator id, else 0 |
+| `YU-TOK-TEXT` | variable: the token as written, 0 at the end of input |
+| `YU-TOK-LINE` | variable: line on which the token starts |
+| `YU-TOK-PRINT` | print line, type, id and text, for debugging |
+
+`YU-TOK-TEXT` is freed by the next `YU-NEXT-TOKEN`; copy it to keep it. It is
+the raw text: strings keep their quotes and escapes, numbers are not converted.
+Line breaks and the end of input have no text.
+
+| Type | Value |
+|---|---|
+| `YU-TT-EOF` | 0 |
+| `YU-TT-IDENT` | 1 |
+| `YU-TT-KEYWORD` | 2 |
+| `YU-TT-NUMBER` | 3 |
+| `YU-TT-STRING` | 4 |
+| `YU-TT-OPERATOR` | 5 |
+| `YU-TT-ERROR` | 6: a character no token starts with, or a token too long |
+| `YU-TT-NEWLINE` | 7: a line break, which ends a statement |
+
+Each keyword and operator is a constant, so a test reads like this:
+
+```forth
+YU-TOK-ID @ YU-KW:IF =
+YU-TOK-ID @ YU-OP:<= =
+```
+
+- Keywords are those of `keyword.hpp`, with the same ids, followed by `ADDROF`
+  `AND` `LSH` `MOD` `NAND` `NOR` `NOT` `OR` `RSH` `XNOR` `XOR`. Case does not
+  matter.
+- `HTTP`, `INSERT`, `TO_JSON` and `FROM_JSON` are keywords only when `(`
+  follows directly. Otherwise, as in `STATUS HTTP`, they are identifiers.
+- Operators: `+ - * ** / = <> < <= > >= ( ) [ ] , . .. : ::`. The longest one
+  matches.
+- The line break is the statement delimiter: expressions, argument lists and
+  so on end on the line they start on. There is no line continuation yet.
+- Every line break is a token, so blank lines give several in a row. The last
+  line need not have one. A carriage return before it is white space.
+- No token spans lines. A string without its closing quote on the same line
+  gives an error token for the quote.
+- A line whose first character other than white space starts `#`, `;`, `--`,
+  `//` or `*` is a comment, and reads as an empty line: only its line break
+  becomes a token. Elsewhere on a line these characters have their usual
+  meaning; there are no comments after code.
+- A token can have up to 1022 characters.
+
+To try the lexer, call it from a definition and put the text on the following
+lines.
+
+```forth
+: T YU-LEX-BEGIN BEGIN YU-NEXT-TOKEN YU-TOK-PRINT YU-TOK-TYPE @ =0 UNTIL ;
+T
+IF a <= 10 THEN
+```
+
+At a terminal no end of input follows, so stop on a token instead, for example
+`YU-TOK-ID @ YU-KW:END =`.
+
+### Lower-level words
+
+The lexer is built on words that match regular expressions against the front of
+the "trough" (`YU-TROUGH`, up to 1023 characters). At a terminal the trough
+holds one line, with its linefeed; otherwise it is kept full.
+
+Each of these words skips white space, line breaks included, then returns a heap copy of the token
 (free it with `XFREE`) or 0:
 
 | Word | Matches |
@@ -39,19 +105,9 @@ Each of these words skips white space, then returns a heap copy of the token
 | `YU-EAT-STR` | string in either quote style |
 | `YU-EAT-STRSEQ1` `-STRSEQ2` | double, single quoted |
 
-Lower-level words: `YU-RDCH`, `YU-FILL-TROUGH`, `?YU-TROUGH-EMPTY`,
-`YU-CHOMP ( len -- zaddr )`, `YU-CHUCK ( len -- )`,
+Others: `YU-RDCH`, `YU-FILL-TROUGH`, `YU-REFILL ( -- more )`,
+`YU-EAT-BLANKS` (stops at a line break), `YU-EAT-WHTSPC`, `YU-CHOMP ( len -- zaddr )`, `YU-CHUCK ( len -- )`,
 `YU-TROUGH-EAT? ( regex -- zaddr|0 )`.
-
-To try the tokenizer, call it from a definition and put the text on the
-following lines. Otherwise it consumes the rest of your command line as its
-input.
-
-```forth
-: T YU-EAT-IDENT DUP IF DUP Z. XFREE ELSE . THEN LF ;
-T
-alpha
-```
 
 ## Syntax tree nodes
 
