@@ -14,12 +14,12 @@ in `../language.txt`.
 | Ring buffer of the last 63 characters read | present |
 | Lexer: identifiers, keywords, numbers, strings, operators | present |
 | Syntax tree nodes (create, add branch, delete) | present; not yet used |
-| Parser | expressions and assignments; no other statements or declarations yet |
-| Code generation | expressions and assignments, without calls and arrays |
+| Parser | expressions, assignments, `IF`, `WHILE`; no declarations yet |
+| Code generation | all that is parsed, except calls and arrays |
 
 Loading `test_yulark` gives you a FORTH prompt with the `YU-*` words. `YU-CALC`
-runs YULARK statements, one per line, until `END` or the end of input. A
-statement is an assignment or an expression, whose value is printed:
+runs YULARK statements until `END` or the end of input. A statement is an
+assignment, `IF`, `WHILE`, or an expression, whose value is printed:
 
 ```
 YU-CALC
@@ -130,7 +130,7 @@ rule. It starts at the current token, so call `YU-NEXT-TOKEN` first.
 |---|---|---|
 | `YU-PARSE-LINE` | `( -- node )` | an expression making up the rest of the line; 0 after an error |
 | `YU-PARSE-EXPR` | `( -- node )` | an expression, leaving the token after it; for use by a statement parser, which checks `YU-FAILED` |
-| `YU-PARSE-STATEMENT` | `( -- node )` | an assignment or an expression making up the rest of the line; 0 after an error |
+| `YU-PARSE-STATEMENT` | `( -- node )` | a statement, which may span several lines; 0 after an error |
 | `YU-TREE-PRINT` | `( node -- )` | print as a nested list |
 | `YU-TREE-FREE` | `( node -- )` | free the tree and its strings |
 
@@ -174,8 +174,16 @@ Very deep nesting, somewhere above 500 parentheses, ends the interpreter with
 ## Statements
 
 ```
+statement := assignment | if | while | expr .
+if := 'IF' expr EOL block [ 'ELSE' EOL block ] 'ENDIF' .
+while := 'WHILE' expr EOL block 'WEND' .
+block := { [ statement ] EOL } .
 assignment := [ 'LET' ] target { ',' target } '=' expr { ',' expr } .
 ```
+
+The value of an expression statement is printed, also inside a block.
+
+### Assignment
 
 A target is a variable name, which may be qualified. There must be as many
 values as targets. All values are computed before the first one is stored, so
@@ -186,9 +194,47 @@ A line is an assignment if it starts with `LET`, or with a name followed by `=`
 or `,`. So `x = 6` assigns. To print the result of that comparison, write
 `(x) = 6` or `x + 0 = 6`.
 
-The tree of an assignment is a `YU-NT-ASSIGN` node with the targets followed by
-the values as branches, and the number of targets as data. It prints as
-`(let x y = 1 2)`. Labels and line numbers are not supported yet.
+### `IF` and `WHILE`
+
+```
+n = 0
+WHILE n < 3
+    n = n + 1
+    IF n = 2
+        "two"
+    ELSE
+        n
+    ENDIF
+WEND
+```
+
+prints `1`, `two` and `3`.
+
+- A condition is a number; anything but zero is true. A string is an error.
+- Every keyword goes on a line of its own. There is no `THEN`, no one-line
+  form, no `ELSEIF`, and no `BREAK` or `CONTINUE` yet.
+- The whole statement is read and compiled before any of it runs. After a
+  syntax error in it, the lines up to its end are still checked, but nothing is
+  run.
+- `END` closes an open block with an error. Type it again to leave `YU-CALC`.
+- A runtime error ends the statement, including its loops.
+- A loop which never ends has to be interrupted with Ctrl-C, which also ends
+  the interpreter.
+
+### Trees
+
+A statement is a `YU-NT-STMT` node with its line number as data and one branch:
+
+| Node type | Branches |
+|---|---|
+| `YU-NT-ASSIGN` | targets, then values; the data is the number of targets |
+| `YU-NT-IF` | condition, block, and optionally the `ELSE` block |
+| `YU-NT-WHILE` | condition, block |
+| `YU-NT-BLOCK` | statements |
+| an expression node | |
+
+They print as `(let x y = 1 2)`, `(if c (do ...) (do ...))` and
+`(while c (do ...))`. Labels and line numbers are not supported yet.
 
 ## Code generator
 
@@ -200,7 +246,7 @@ body of a colon definition, and `YU-RUN` executes it with `RUNCODE`.
 | `YU-CALC` | `( -- )` | read and run statements until `END` |
 | `YU-EVAL-TREE` | `( node -- )` | compile and run a tree, print the value of an expression |
 | `YU-COMPILE` | `( node -- flag )` | compile; false after an error |
-| `YU-RUN` | `( -- value type )` | run the compiled code; an assignment leaves nothing; check `YU-RUN-FAILED` |
+| `YU-RUN` | `( -- )` or `( -- value type )` | run the compiled code; only a bare expression leaves a value; check `YU-RUN-FAILED` |
 | `YU-SETVAR` | `( value type zname -- )` | set a variable |
 | `YU-LOAD` | `( zname -- value type )` | read a variable; `zname` in upper case |
 | `YU-CODE-PRINT` | `( -- )` | list the compiled code |
@@ -216,8 +262,11 @@ x = 10
 END
 ```
 
-prints `10 1 "X" YU-STORE`, then `1 1 2 1 "X" YU-LOAD YU-R* YU-R+` and `21`. The
-numbers are pairs of value and type.
+prints `1 YU-SET-LINE 10 1 "X" YU-STORE`, then
+`2 YU-SET-LINE 1 1 2 1 "X" YU-LOAD YU-R* YU-R+ YU-PRINT-STMT` and `21`.
+`YU-SET-LINE` records the line for error messages; the other numbers are pairs
+of value and type. `IF` and `WHILE` compile to the engine's `JUMP` and `?JUMP`,
+whose targets are listed as cell indices, such as `>22`.
 
 ### Values
 

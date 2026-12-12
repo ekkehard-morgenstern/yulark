@@ -1004,6 +1004,13 @@ TRUE YU-AT-BOL !
 \ the branches are the targets followed by the values, the data is the number
 \ of targets
 10 CONSTANT YU-NT-ASSIGN
+\ a statement, with its line number as data
+11 CONSTANT YU-NT-STMT
+\ a list of statements
+12 CONSTANT YU-NT-BLOCK
+\ condition, block, and for IF an optional ELSE block
+13 CONSTANT YU-NT-IF
+14 CONSTANT YU-NT-WHILE
 
 \ operator names by id, for printing trees and error messages
 128 ARRAY YU-OPNAMES
@@ -1044,9 +1051,13 @@ Z" OR" YU-KW:OR YU-SET-OPNAME
 Z" RSH" YU-KW:RSH YU-SET-OPNAME
 Z" XNOR" YU-KW:XNOR YU-SET-OPNAME
 Z" XOR" YU-KW:XOR YU-SET-OPNAME
+Z" ENDIF" YU-KW:ENDIF YU-SET-OPNAME
+Z" WEND" YU-KW:WEND YU-SET-OPNAME
 
 \ set after a syntax error, until the next call of YU-PARSE-EXPR
 VARIABLE YU-FAILED
+\ set after a syntax error anywhere in the current statement
+VARIABLE YU-HAD-ERROR
 
 \ print an unsigned number without a space after it
 ( n -- )
@@ -1071,6 +1082,7 @@ VARIABLE YU-FAILED
         EXIT
     THEN
     TRUE YU-FAILED !
+    TRUE YU-HAD-ERROR !
     ." error in line " YU-TOK-LINE @ YU-PRINT-NUM
     ." : expected " Z.
     ." , found "
@@ -1462,11 +1474,26 @@ VARIABLE YU-CAT-RES
 ;
 
 \ print a tree as a nested list, such as (+ 1 (* 2 x))
+\ how the list of a statement node starts, 0 for other types
+( type -- zaddr )
+: YU-LIST-HEAD
+    DUP YU-NT-ASSIGN = IF DROP Z" (let" EXIT THEN
+    DUP YU-NT-BLOCK = IF DROP Z" (do" EXIT THEN
+    DUP YU-NT-IF = IF DROP Z" (if" EXIT THEN
+    DUP YU-NT-WHILE = IF DROP Z" (while" EXIT THEN
+    DROP 0
+;
+
 ( node -- )
 : YU-TREE-PRINT
     UNHIDE
     DUP YU-ASTN-TYPE + @
     ( node type )
+    DUP YU-NT-STMT = IF
+        DROP
+        0 YU-BRANCH YU-TREE-PRINT
+        EXIT
+    THEN
     DUP YU-NT-NAMEDARG = IF
         DROP
         DUP YU-ASTN-DATA + @ Z. ." ="
@@ -1477,10 +1504,9 @@ VARIABLE YU-CAT-RES
         DROP
         ." (" DUP YU-ASTN-DATA + @ YU-OPNAME Z.
     ELSE
-        DUP YU-NT-ASSIGN = IF
-            DROP
-            ." (let"
-        ELSE DUP YU-NT-CALL = IF
+        DUP YU-LIST-HEAD DUP <>0 IF
+            Z. DROP
+        ELSE DROP DUP YU-NT-CALL = IF
             DROP
             ." (call " DUP YU-ASTN-DATA + @ Z.
         ELSE
@@ -1534,7 +1560,8 @@ VARIABLE YU-CAT-RES
     DROP
     ( node )
     DUP YU-ASTN-TYPE + @
-    DUP YU-NT-UNARY = OVER YU-NT-BINARY = OR SWAP YU-NT-ASSIGN = OR NOT IF
+    DUP YU-NT-UNARY = OVER YU-NT-BINARY = OR OVER YU-NT-STMT = OR
+    SWAP YU-NT-ASSIGN = OR NOT IF
         YU-ASTN-DATA + @ DUP <>0 IF
             XFREE
         ELSE
@@ -1647,11 +1674,78 @@ VARIABLE YU-CAT-RES
     THEN
 ;
 
-\ parse a statement making up the rest of the line: an assignment, or else an
-\ expression
+\ Statements can contain statements, so they call YU-P-STATEMENT through this.
+VARIABLE YU-STMT-CFA
+
 ( -- node )
-: YU-PARSE-STATEMENT
-    FALSE YU-FAILED !
+: YU-SUBSTMT
+    YU-STMT-CFA @ RUNCODE
+;
+
+: YU-EXPECT-EOL
+    YU-AT-END? NOT IF
+        Z" end of line" YU-SYNTAX-ERROR
+    THEN
+;
+
+\ does the current token end a block?
+( -- bool )
+: YU-BLOCK-END?
+    YU-TOK-TYPE @ YU-TT-EOF =
+    YU-TOK-ID @ YU-KW:ELSE = OR
+    YU-TOK-ID @ YU-KW:ENDIF = OR
+    YU-TOK-ID @ YU-KW:WEND = OR
+    YU-TOK-ID @ YU-KW:END = OR
+;
+
+\ read the lines following the current one, up to the one which ends the block
+( -- node )
+: YU-P-BLOCK
+    YU-NT-BLOCK 0 YU-ASTN-CREATE
+    BEGIN
+        YU-NEXT-TOKEN
+        \ each line can report an error of its own
+        FALSE YU-FAILED !
+        YU-BLOCK-END? NOT
+    WHILE
+        YU-TOK-TYPE @ YU-TT-NEWLINE <> IF
+            YU-SUBSTMT YU-ADD
+        THEN
+    REPEAT
+;
+
+\ if := 'IF' expr EOL block [ 'ELSE' EOL block ] 'ENDIF' .
+( -- node )
+: YU-P-IF
+    YU-NEXT-TOKEN
+    YU-NT-IF 0 YU-ASTN-CREATE
+    YU-SUBEXPR YU-ADD
+    YU-EXPECT-EOL
+    YU-P-BLOCK YU-ADD
+    YU-TOK-ID @ YU-KW:ELSE = IF
+        YU-NEXT-TOKEN
+        YU-EXPECT-EOL
+        YU-P-BLOCK YU-ADD
+    THEN
+    YU-KW:ENDIF YU-EXPECT
+    YU-EXPECT-EOL
+;
+
+\ while := 'WHILE' expr EOL block 'WEND' .
+( -- node )
+: YU-P-WHILE
+    YU-NEXT-TOKEN
+    YU-NT-WHILE 0 YU-ASTN-CREATE
+    YU-SUBEXPR YU-ADD
+    YU-EXPECT-EOL
+    YU-P-BLOCK YU-ADD
+    YU-KW:WEND YU-EXPECT
+    YU-EXPECT-EOL
+;
+
+\ an assignment, or else an expression, making up the rest of the line
+( -- node )
+: YU-P-SIMPLE
     YU-TOK-ID @ YU-KW:LET = IF
         TRUE
     ELSE
@@ -1662,7 +1756,41 @@ VARIABLE YU-CAT-RES
     ELSE
         YU-SUBEXPR
     THEN
-    YU-END-OF-LINE
+    YU-EXPECT-EOL
+;
+
+\ one statement, leaving the end of its last line as the current token
+( -- node )
+: YU-P-STATEMENT
+    YU-TOK-LINE @
+    ( line )
+    YU-TOK-ID @ YU-KW:IF = IF
+        YU-P-IF
+    ELSE
+        YU-TOK-ID @ YU-KW:WHILE = IF
+            YU-P-WHILE
+        ELSE
+            YU-P-SIMPLE
+        THEN
+    THEN
+    ( line child )
+    SWAP YU-NT-STMT SWAP YU-ASTN-CREATE
+    SWAP YU-ADD
+;
+
+'CFA YU-P-STATEMENT YU-STMT-CFA !
+
+\ parse a statement starting at the current token
+\ returns 0 after a syntax error
+( -- node )
+: YU-PARSE-STATEMENT
+    FALSE YU-FAILED !
+    FALSE YU-HAD-ERROR !
+    YU-P-STATEMENT
+    YU-HAD-ERROR @ IF
+        YU-TREE-FREE
+        0
+    THEN
 ;
 
 \ Runtime
@@ -2230,6 +2358,41 @@ VARIABLE YU-VAR-NODE
     THEN
 ;
 
+\ set the line reported by runtime errors
+( line -- )
+: YU-SET-LINE YU-RUN-LINE ! ;
+
+\ print the value of an expression statement, unless there was an error
+( value type -- )
+: YU-PRINT-STMT
+    YU-RUN-FAILED @ IF
+        YU-DROP-VALUE
+    ELSE
+        YU-PRINT-VALUE LF
+    THEN
+;
+
+\ is a condition false? Also true after an error, so that loops end.
+( value type -- flag )
+: YU-IS-FALSE?
+    YU-RUN-FAILED @ IF
+        YU-DROP-VALUE
+        TRUE
+        EXIT
+    THEN
+    DUP YU-VT-STRING = IF
+        YU-DROP-VALUE
+        Z" a condition needs a number" YU-RUN-ERROR
+        TRUE
+        EXIT
+    THEN
+    YU-VT-FLOAT = IF
+        0.0 FCOMP =0
+    ELSE
+        =0
+    THEN
+;
+
 \ Code generator
 \ A tree is compiled into threaded code in a heap block, laid out like the body
 \ of a colon definition, and run with RUNCODE.
@@ -2281,6 +2444,11 @@ VARIABLE YU-GEN-FAILED
 'CFA YU-STRING-LIT CONSTANT YU-CFA-STRING-LIT
 'CFA YU-LOAD CONSTANT YU-CFA-LOAD
 'CFA YU-STORE CONSTANT YU-CFA-STORE
+'CFA YU-SET-LINE CONSTANT YU-CFA-SET-LINE
+'CFA YU-PRINT-STMT CONSTANT YU-CFA-PRINT-STMT
+'CFA YU-IS-FALSE? CONSTANT YU-CFA-IS-FALSE
+'CFA JUMP CONSTANT YU-CFA-JUMP
+'CFA ?JUMP CONSTANT YU-CFA-CONDJUMP
 \ what the code field of a colon definition contains
 'CFA YU-EMIT-CELL @ CONSTANT YU-CFA-DOCOL
 
@@ -2289,6 +2457,47 @@ VARIABLE YU-GEN-FAILED
 : YU-EMIT-LIT
     YU-CFA-LIT YU-EMIT-CELL
     YU-EMIT-CELL
+;
+
+\ Jump targets are compiled as cell indices, as the code block moves while it
+\ grows. YU-FIXUPS lists the cells to turn into addresses at the end.
+3 ARRAY YU-FIXUPS
+0 YU-FIXUPS !  0 YU-FIXUPS 8 + !  0 YU-FIXUPS 16 + !
+
+\ compile a jump, returning the index of its target cell
+( cfa -- index )
+: YU-EMIT-JUMP
+    YU-EMIT-CELL
+    YU-CODE @
+    0 YU-EMIT-CELL
+    YU-FIXUPS OVER YU-VEC-PUSH
+;
+
+\ make the jump at the given index go to the given cell
+( target index -- )
+: YU-PATCH
+    CELLS YU-CODE 16 + @ + !
+;
+
+\ make it go to the code compiled next
+( index -- )
+: YU-PATCH-HERE
+    YU-CODE @ SWAP YU-PATCH
+;
+
+( -- )
+: YU-RESOLVE-JUMPS
+    BEGIN
+        YU-FIXUPS @ >0
+    WHILE
+        YU-FIXUPS DECR
+        YU-FIXUPS 16 + @ YU-FIXUPS @ CELLS + @
+        ( index )
+        CELLS YU-CODE 16 + @ +
+        ( addr )
+        DUP @ CELLS YU-CODE 16 + @ +
+        SWAP !
+    REPEAT
 ;
 
 \ keep a heap string as long as the code, and compile its address
@@ -2506,6 +2715,88 @@ VARIABLE YU-SLEN
     YU-SOUT @
 ;
 
+\ YU-GEN is defined below. The statement words call it through this.
+VARIABLE YU-GEN-CFA
+
+( node -- )
+: YU-SUBGEN
+    YU-GEN-CFA @ RUNCODE
+;
+
+\ compile a condition and a jump taken when it's false, returning the index of
+\ the target cell
+( node -- index )
+: YU-GEN-CONDITION
+    0 YU-BRANCH YU-SUBGEN
+    YU-CFA-IS-FALSE YU-EMIT-CELL
+    YU-CFA-CONDJUMP YU-EMIT-JUMP
+;
+
+( node -- )
+: YU-GEN-IF
+    DUP YU-GEN-CONDITION
+    ( node jump )
+    OVER 1 YU-BRANCH YU-SUBGEN
+    OVER YU-ASTN-NUM-BR + @ 2 > IF
+        ( node jump )
+        YU-CFA-JUMP YU-EMIT-JUMP
+        ( node jump end )
+        SWAP YU-PATCH-HERE
+        ( node end )
+        SWAP 2 YU-BRANCH YU-SUBGEN
+        YU-PATCH-HERE
+    ELSE
+        YU-PATCH-HERE
+        DROP
+    THEN
+;
+
+( node -- )
+: YU-GEN-WHILE
+    YU-CODE @
+    ( node top )
+    \ the body changes the line, so set it again before each test
+    YU-RUN-LINE @ YU-EMIT-LIT
+    YU-CFA-SET-LINE YU-EMIT-CELL
+    OVER YU-GEN-CONDITION
+    ( node top exit )
+    3 PICK 1 YU-BRANCH YU-SUBGEN
+    SWAP YU-CFA-JUMP YU-EMIT-JUMP YU-PATCH
+    ( node exit )
+    YU-PATCH-HERE
+    DROP
+;
+
+( node -- )
+: YU-GEN-BLOCK
+    0
+    BEGIN
+        ( node i )
+        OVER YU-ASTN-NUM-BR + @ OVER >
+    WHILE
+        2DUP YU-BRANCH YU-SUBGEN
+        1+
+    REPEAT
+    2DROP
+;
+
+( node -- )
+: YU-GEN-STMT
+    DUP YU-ASTN-DATA + @
+    ( node line )
+    DUP YU-RUN-LINE !
+    YU-EMIT-LIT
+    YU-CFA-SET-LINE YU-EMIT-CELL
+    0 YU-BRANCH
+    ( child )
+    DUP YU-SUBGEN
+    \ an expression leaves a value to be printed
+    YU-ASTN-TYPE + @
+    DUP YU-NT-ASSIGN <> OVER YU-NT-IF <> AND SWAP YU-NT-WHILE <> AND IF
+        YU-CFA-PRINT-STMT YU-EMIT-CELL
+    THEN
+;
+
 \ compile the code for a tree
 ( node -- )
 : YU-GEN
@@ -2541,6 +2832,10 @@ VARIABLE YU-SLEN
         Z" YU-U" YU-EMIT-OPERATOR
         EXIT
     THEN
+    DUP YU-NT-STMT = IF DROP YU-GEN-STMT EXIT THEN
+    DUP YU-NT-BLOCK = IF DROP YU-GEN-BLOCK EXIT THEN
+    DUP YU-NT-IF = IF DROP YU-GEN-IF EXIT THEN
+    DUP YU-NT-WHILE = IF DROP YU-GEN-WHILE EXIT THEN
     DUP YU-NT-ASSIGN = IF
         DROP
         \ first all values, so that "a, b = b, a" swaps
@@ -2582,6 +2877,8 @@ VARIABLE YU-SLEN
     Z" calls and arrays are not supported yet" YU-GEN-ERROR
 ;
 
+'CFA YU-GEN YU-GEN-CFA !
+
 \ free the code and its strings
 : YU-CODE-RESET
     BEGIN
@@ -2591,9 +2888,11 @@ VARIABLE YU-SLEN
         YU-OWNED 16 + @ YU-OWNED @ CELLS + @ XFREE
     REPEAT
     0 YU-CODE !
+    0 YU-FIXUPS !
 ;
 
-\ compile a tree into code, which leaves the value of an expression
+\ compile a tree into code. The code of an expression leaves its value, that of
+\ a statement leaves nothing.
 ( node -- bool )
 : YU-COMPILE
     YU-CODE-RESET
@@ -2603,11 +2902,11 @@ VARIABLE YU-SLEN
     YU-CFA-DOCOL YU-EMIT-CELL
     YU-GEN
     YU-CFA-EXIT YU-EMIT-CELL
+    YU-RESOLVE-JUMPS
     YU-GEN-FAILED @ NOT
 ;
 
 \ run the compiled code
-\ leaves the value and type of an expression, nothing for an assignment
 : YU-RUN
     FALSE YU-RUN-FAILED !
     YU-CODE 16 + @ RUNCODE
@@ -2657,7 +2956,16 @@ VARIABLE YU-SLEN
                 .
             THEN
         ELSE
-            YU-PRINT-WORD 32 EMIT
+            DUP YU-CFA-JUMP = OVER YU-CFA-CONDJUMP = OR IF
+                \ print the target as an index
+                YU-PRINT-WORD 32 EMIT
+                1+
+                DUP CELLS YU-CODE 16 + @ + @
+                YU-CODE 16 + @ - 8 /
+                ." >" YU-PRINT-NUM 32 EMIT
+            ELSE
+                YU-PRINT-WORD 32 EMIT
+            THEN
         THEN
         1+
     REPEAT
@@ -2669,30 +2977,25 @@ VARIABLE YU-SLEN
 VARIABLE YU-SHOW-CODE
 FALSE YU-SHOW-CODE !
 
-\ compile and run a tree, and print the value of an expression
+\ compile and run a tree; the value of an expression is printed
 ( node -- )
 : YU-EVAL-TREE
-    DUP YU-ASTN-TYPE + @ YU-NT-ASSIGN =
+    DUP YU-ASTN-TYPE + @ YU-NT-STMT =
     SWAP YU-COMPILE IF
-        ( assignment )
+        ( statement )
         YU-SHOW-CODE @ IF YU-CODE-PRINT THEN
         IF
             YU-RUN
         ELSE
-            YU-RUN
-            YU-RUN-FAILED @ IF
-                YU-DROP-VALUE
-            ELSE
-                YU-PRINT-VALUE LF
-            THEN
+            YU-RUN YU-PRINT-STMT
         THEN
     ELSE
         DROP
     THEN
 ;
 
-\ read statements, one per line, until END or the end of the input. The value of
-\ an expression is printed.
+\ read and run statements until END or the end of the input. The value of an
+\ expression is printed.
 : YU-CALC
     YU-LEX-BEGIN
     BEGIN

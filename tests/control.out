@@ -1,0 +1,33 @@
+small
+not big
+a float other than zero is true
+five
+30 
+11 
+*
+**
+***
+100000 
+k is set
+k is set
+k is set
+error in line 56: division by zero
+0 
+error in line 60: a condition needs a number
+error in line 67: division by zero
+error in line 72: expected an expression, found end of line
+error in line 74: expected end of line, found b
+error in line 76: expected an expression, found )
+error in line 79: expected end of line, found THEN
+error in line 84: expected end of line, found x
+error in line 88: expected ENDIF, found WEND
+error in line 89: expected an expression, found ENDIF
+error in line 90: expected an expression, found ELSE
+still working
+error in line 94: expected ENDIF, found END
+and here
+1 YU-SET-LINE "X" YU-LOAD YU-IS-FALSE? ?JUMP >22 2 YU-SET-LINE 1 1 "Y" YU-STORE JUMP >32 4 YU-SET-LINE 2 1 "Y" YU-STORE 
+6 YU-SET-LINE 6 YU-SET-LINE "Y" YU-LOAD 0 1 YU-R> YU-IS-FALSE? ?JUMP >34 7 YU-SET-LINE "Y" YU-LOAD 1 1 YU-R- "Y" YU-STORE JUMP >4 
+(while a (do (if b (do (let c = 1)) (do d))))
+stack: 99 
+error in line 3: expected WEND, found end of input
