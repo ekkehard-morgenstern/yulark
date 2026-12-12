@@ -14,7 +14,7 @@ in `../language.txt`.
 | Ring buffer of the last 63 characters read | present |
 | Lexer: identifiers, keywords, numbers, strings, operators | present |
 | Syntax tree nodes (create, add branch, delete) | present; not yet used |
-| Parser | not written (`YU-EXPR-CFA` is reserved for the expression parser) |
+| Parser | expressions only; no statements or declarations yet |
 | Code generation | not written |
 
 Loading `test_yulark` therefore gives you a FORTH prompt with the `YU-*` words
@@ -108,6 +108,55 @@ Each of these words skips white space, line breaks included, then returns a heap
 Others: `YU-RDCH`, `YU-FILL-TROUGH`, `YU-REFILL ( -- more )`,
 `YU-EAT-BLANKS` (stops at a line break), `YU-EAT-WHTSPC`, `YU-CHOMP ( len -- zaddr )`, `YU-CHUCK ( len -- )`,
 `YU-TROUGH-EAT? ( regex -- zaddr|0 )`.
+
+## Expression parser
+
+The parser follows the expression grammar in `../language.txt`, one word per
+rule. It starts at the current token, so call `YU-NEXT-TOKEN` first.
+
+| Word | Stack effect | Meaning |
+|---|---|---|
+| `YU-PARSE-LINE` | `( -- node )` | an expression making up the rest of the line; 0 after an error |
+| `YU-PARSE-EXPR` | `( -- node )` | an expression, leaving the token after it; for use by a statement parser, which checks `YU-FAILED` |
+| `YU-TREE-PRINT` | `( node -- )` | print as a nested list |
+| `YU-TREE-FREE` | `( node -- )` | free the tree and its strings |
+
+```forth
+: T YU-LEX-BEGIN YU-NEXT-TOKEN YU-PARSE-LINE DUP YU-TREE-PRINT LF YU-TREE-FREE ;
+T
+a + 2 * f(x, n = 1)
+```
+
+prints `(+ a (* 2 (call f x n=1)))`.
+
+| Node type | Data | Branches |
+|---|---|---|
+| `YU-NT-NUMBER`, `YU-NT-STRING` | text as written | none |
+| `YU-NT-NAME` | name, qualified as written, such as `::a.b` | none |
+| `YU-NT-UNARY` | operator id | operand |
+| `YU-NT-BINARY` | operator id, `YU-OP:..` for a range | left, right |
+| `YU-NT-CALL` | function name | arguments |
+| `YU-NT-INDEX` | array name | indices |
+| `YU-NT-NAMEDARG` | argument name | value |
+
+A syntax error prints the line, what was expected and what was found. The rest
+of the line is skipped, so parsing can go on with the next one.
+
+Consequences of the grammar that may be unexpected:
+
+- `**` binds like `*` and `/` and groups from the left: `2 * 3 ** 2` is
+  `(2 * 3) ** 2`, and `-x ** 2` is `(-x) ** 2`.
+- A unary operator applies to the operand next to it: `NOT a = b` is
+  `(NOT a) = b`.
+- Only one unary operator: `- -x` is an error, `-(-x)` is not.
+- Comparisons and shifts don't chain: `a < b < c` is an error.
+- `::` needs a qualified name, as in `::a.b`; `::a` is an error.
+- A call or index can't be followed by another one, or by `.`.
+- Keywords can't be used as names, so `obj.mod` is an error.
+- `NEW` and `ARRAY` expressions are not in the grammar yet.
+
+Very deep nesting, somewhere above 500 parentheses, ends the interpreter with
+"return stack overflow".
 
 ## Syntax tree nodes
 

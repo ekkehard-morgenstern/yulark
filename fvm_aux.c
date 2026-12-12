@@ -196,6 +196,7 @@ static void* match_reinfo( void* rei0, const char* str0, size_t len0,
         matchesOut[ i * 2U + 0U ] = matches[i].rm_so;
         matchesOut[ i * 2U + 1U ] = matches[i].rm_eo;
     }
+    free( matches );
     return matchesOut;
 }
 

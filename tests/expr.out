@@ -1,0 +1,39 @@
+(+ 1 (* 2 3))
+(* (+ 1 2) 3)
+(- (- 1 2) 3)
+(MOD (/ (/ 8 4) 2) 3)
+(** (* 2 3) 2)
+(+ (- x) (NOT y))
+(- (ADDROF a.b) 1)
+(LSH a (+ 2 1))
+(< (+ a 1) (* b 2))
+(XOR (OR (AND (= a 1) (<> b 2)) (>= c 3)) (NAND (<= d 4) (> e 5)))
+(XNOR (NOR x y) (RSH z 1))
+deep
+(+ (+ (+ (+ (+ (+ "str" 'ing') $1F) %1011) @17) #36#ZZ) 1.5E-3)
+obj.prop.value
+(+ ::global.x this.y)
+(call f)
+(call f 1 (+ x 2) name=(* 3 4) other=(call g (call h 1)))
+(call f (= a.b 1) (= c 2) (.. 1 5))
+(+ (+ (+ (index a) (index b 1)) (index c (.. 1 n) (+ i 1))) (index d "key"))
+(call pkg.sub.fn (index a i) (index z 0))
+(call net.of (call HTTP "GET" url) (call insert a) (call db.insert b) (call TO_JSON x) (call from_json y))
+error in line 24: expected an expression, found STATUS
+error in line 25: expected a name, found mod
+(+ http insert)
+error in line 28: expected an expression, found end of line
+error in line 30: expected ), found end of line
+error in line 31: expected ], found )
+error in line 32: expected ), found b
+error in line 33: expected an expression, found )
+error in line 34: expected end of line, found <
+error in line 35: expected an expression, found -
+error in line 36: expected end of line, found 2
+error in line 37: expected ., found end of line
+error in line 38: expected a name, found end of line
+error in line 39: expected an expression, found IF
+error in line 40: expected an expression, found ?
+error in line 41: expected an expression, found "
+(+ ok 1)
+error in line 44: expected ), found end of input

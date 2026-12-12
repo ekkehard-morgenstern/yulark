@@ -347,7 +347,7 @@ mult-op := '*' | '**' | '/' | 'MOD' .
 mult-expr := unary-expr { mult-op unary-expr } .
 
 add-op := '+' | '-' .
-add-expr := mult-op { add-op mult-op } .
+add-expr := mult-expr { add-op mult-expr } .
 
 shf-op := 'LSH' | 'RSH' .
 shf-expr := add-expr [ shf-op add-expr ] .

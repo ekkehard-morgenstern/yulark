@@ -983,6 +983,581 @@ TRUE YU-AT-BOL !
     LF
 ;
 
+\ Expression parser
+\ Recursive descent over the expression grammar in language.txt, one word per
+\ rule, producing a tree of AST nodes. Each rule starts at the current token
+\ and leaves the first token after what it has read.
+
+\ node types
+\ The data field holds the operator id for UNARY and BINARY nodes (".." is a
+\ binary operator), and a heap string for the others.
+1 CONSTANT YU-NT-NUMBER
+2 CONSTANT YU-NT-STRING
+3 CONSTANT YU-NT-NAME
+4 CONSTANT YU-NT-UNARY
+5 CONSTANT YU-NT-BINARY
+6 CONSTANT YU-NT-CALL
+7 CONSTANT YU-NT-INDEX
+8 CONSTANT YU-NT-NAMEDARG
+9 CONSTANT YU-NT-ERROR
+
+\ operator names by id, for printing trees and error messages
+128 ARRAY YU-OPNAMES
+
+( zaddr id -- )
+: YU-SET-OPNAME
+    CELLS YU-OPNAMES +
+    SWAP DUP ZSTRLEN ZSTRCRT
+    SWAP !
+;
+
+( id -- zaddr )
+: YU-OPNAME CELLS YU-OPNAMES + @ ;
+
+Z" +" YU-OP:+ YU-SET-OPNAME
+Z" -" YU-OP:- YU-SET-OPNAME
+Z" *" YU-OP:* YU-SET-OPNAME
+Z" **" YU-OP:** YU-SET-OPNAME
+Z" /" YU-OP:/ YU-SET-OPNAME
+Z" =" YU-OP:= YU-SET-OPNAME
+Z" <>" YU-OP:<> YU-SET-OPNAME
+Z" <" YU-OP:< YU-SET-OPNAME
+Z" <=" YU-OP:<= YU-SET-OPNAME
+Z" >" YU-OP:> YU-SET-OPNAME
+Z" >=" YU-OP:>= YU-SET-OPNAME
+Z" )" YU-OP:) YU-SET-OPNAME
+Z" ]" YU-OP:] YU-SET-OPNAME
+Z" ." YU-OP:. YU-SET-OPNAME
+Z" .." YU-OP:.. YU-SET-OPNAME
+Z" ADDROF" YU-KW:ADDROF YU-SET-OPNAME
+Z" AND" YU-KW:AND YU-SET-OPNAME
+Z" LSH" YU-KW:LSH YU-SET-OPNAME
+Z" MOD" YU-KW:MOD YU-SET-OPNAME
+Z" NAND" YU-KW:NAND YU-SET-OPNAME
+Z" NOR" YU-KW:NOR YU-SET-OPNAME
+Z" NOT" YU-KW:NOT YU-SET-OPNAME
+Z" OR" YU-KW:OR YU-SET-OPNAME
+Z" RSH" YU-KW:RSH YU-SET-OPNAME
+Z" XNOR" YU-KW:XNOR YU-SET-OPNAME
+Z" XOR" YU-KW:XOR YU-SET-OPNAME
+
+\ set after a syntax error, until the next call of YU-PARSE-EXPR
+VARIABLE YU-FAILED
+
+\ print an unsigned number without a space after it
+( n -- )
+: YU-PRINT-NUM
+    0 DOT C!
+    U>DOT
+    PRINTDOT
+;
+
+\ is the current token the end of a statement?
+( -- bool )
+: YU-AT-END?
+    YU-TOK-TYPE @ DUP YU-TT-NEWLINE = SWAP YU-TT-EOF = OR
+;
+
+\ Report a syntax error, then skip to the end of the line. All rules end
+\ there without further messages.
+( zaddr-expected -- )
+: YU-SYNTAX-ERROR
+    YU-FAILED @ IF
+        DROP
+        EXIT
+    THEN
+    TRUE YU-FAILED !
+    ." error in line " YU-TOK-LINE @ YU-PRINT-NUM
+    ." : expected " Z.
+    ." , found "
+    YU-TOK-TYPE @ YU-TT-NEWLINE = IF
+        ." end of line"
+    ELSE
+        YU-TOK-TYPE @ YU-TT-EOF = IF
+            ." end of input"
+        ELSE
+            YU-TOK-TEXT @ Z.
+        THEN
+    THEN
+    LF
+    BEGIN
+        YU-AT-END? NOT
+    WHILE
+        YU-NEXT-TOKEN
+    REPEAT
+;
+
+\ read the given operator
+( id -- )
+: YU-EXPECT
+    DUP YU-TOK-ID @ = IF
+        DROP
+        YU-NEXT-TOKEN
+    ELSE
+        YU-OPNAME YU-SYNTAX-ERROR
+    THEN
+;
+
+\ take over the text of the current token, so that it isn't freed
+( -- zaddr )
+: YU-TOK-TAKE
+    YU-TOK-TEXT @
+    0 YU-TOK-TEXT !
+;
+
+\ node without branches holding the current token's text
+( type -- node )
+: YU-LEAF
+    YU-TOK-TAKE YU-ASTN-CREATE
+    YU-NEXT-TOKEN
+;
+
+\ append a branch, keeping the node
+( node branch -- node )
+: YU-ADD
+    OVER SWAP YU-ASTN-ADDBR
+;
+
+( left op right -- node )
+: YU-BINNODE
+    SWAP YU-NT-BINARY SWAP YU-ASTN-CREATE
+    ( left right node )
+    ROT YU-ADD
+    ( right node )
+    SWAP YU-ADD
+;
+
+\ the four built-in functions are keywords, but are used like names
+( -- bool )
+: YU-BUILTIN?
+    YU-TOK-ID @
+    DUP YU-KW:HTTP( =
+    OVER YU-KW:INSERT( = OR
+    OVER YU-KW:TO_JSON( = OR
+    SWAP YU-KW:FROM_JSON( = OR
+;
+
+( -- bool )
+: YU-NAME?
+    YU-TOK-TYPE @ YU-TT-IDENT = YU-BUILTIN? OR
+;
+
+( -- zaddr )
+: YU-P-SEGMENT
+    YU-NAME? IF
+        YU-TOK-TAKE
+        YU-NEXT-TOKEN
+    ELSE
+        Z" a name" YU-SYNTAX-ERROR
+        Z" ?" DUP ZSTRLEN ZSTRCRT
+    THEN
+;
+
+\ join two heap strings into a new one, freeing both
+VARIABLE YU-CAT-A
+VARIABLE YU-CAT-B
+VARIABLE YU-CAT-LEN
+VARIABLE YU-CAT-RES
+
+( a b -- ab )
+: YU-ZCAT
+    YU-CAT-B !
+    YU-CAT-A !
+    YU-CAT-A @ ZSTRLEN YU-CAT-LEN !
+    YU-CAT-LEN @ YU-CAT-B @ ZSTRLEN + 1+ XALLOC YU-CAT-RES !
+    YU-CAT-A @ YU-CAT-RES @ YU-CAT-LEN @ CMOVE
+    YU-CAT-B @ YU-CAT-RES @ YU-CAT-LEN @ + YU-CAT-B @ ZSTRLEN 1+ CMOVE
+    YU-CAT-A @ XFREE
+    YU-CAT-B @ XFREE
+    YU-CAT-RES @
+;
+
+\ The rules below an expression in the grammar need to call it, but it's
+\ defined last. So it's called through YU-EXPR-CFA.
+( -- node )
+: YU-SUBEXPR
+    YU-EXPR-CFA @ RUNCODE
+;
+
+\ range-expr := expr [ '..' expr ] .
+( -- node )
+: YU-P-RANGE
+    YU-SUBEXPR
+    YU-TOK-ID @ YU-OP:.. = IF
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        ( left op )
+        YU-SUBEXPR
+        YU-BINNODE
+    THEN
+;
+
+\ is the next token "="? Looks at the input without reading a token.
+( -- bool )
+: YU-NEXT-IS-EQUALS?
+    YU-EAT-BLANKS
+    YU-TROUGH C@ 61 =
+;
+
+\ fn-ap-arg := [ identifier '=' ] range-expr .
+( -- node )
+: YU-P-ARG
+    YU-TOK-TYPE @ YU-TT-IDENT = IF
+        YU-NEXT-IS-EQUALS?
+    ELSE
+        FALSE
+    THEN
+    IF
+        YU-NT-NAMEDARG YU-LEAF
+        YU-NEXT-TOKEN
+        YU-P-RANGE YU-ADD
+    ELSE
+        YU-P-RANGE
+    THEN
+;
+
+\ is there another item in a list? If so, read the comma.
+( -- bool )
+: YU-COMMA?
+    YU-TOK-ID @ YU-OP:, = DUP IF
+        YU-NEXT-TOKEN
+    THEN
+;
+
+\ fn-ap := '(' [ fn-ap-arg { ',' fn-ap-arg } ] ')' .
+( node -- node )
+: YU-P-FN-AP
+    YU-NEXT-TOKEN
+    YU-TOK-ID @ YU-OP:) <> IF
+        BEGIN
+            YU-P-ARG YU-ADD
+            YU-COMMA? NOT
+        UNTIL
+    THEN
+    YU-OP:) YU-EXPECT
+;
+
+\ array-ap := '[' [ range-expr { ',' range-expr } ] ']' .
+( node -- node )
+: YU-P-ARRAY-AP
+    YU-NEXT-TOKEN
+    YU-TOK-ID @ YU-OP:] <> IF
+        BEGIN
+            YU-P-RANGE YU-ADD
+            YU-COMMA? NOT
+        UNTIL
+    THEN
+    YU-OP:] YU-EXPECT
+;
+
+\ [ ref-list ] identifier [ fn-ap | array-ap ]
+\ The qualified name is kept as one string, such as "::a.b.c".
+( -- node )
+: YU-P-REF
+    YU-TOK-ID @ YU-OP::: = IF
+        YU-TOK-TAKE YU-NEXT-TOKEN
+        YU-P-SEGMENT YU-ZCAT
+        \ "::" must be followed by at least one qualifier
+        YU-TOK-ID @ YU-OP:. <> IF
+            YU-OP:. YU-OPNAME YU-SYNTAX-ERROR
+        THEN
+    ELSE
+        YU-P-SEGMENT
+    THEN
+    ( name )
+    BEGIN
+        YU-TOK-ID @ YU-OP:. =
+    WHILE
+        YU-TOK-TAKE YU-NEXT-TOKEN YU-ZCAT
+        YU-P-SEGMENT YU-ZCAT
+    REPEAT
+    ( name )
+    YU-TOK-ID @ YU-OP:( = IF
+        YU-NT-CALL SWAP YU-ASTN-CREATE
+        YU-P-FN-AP
+    ELSE
+        YU-TOK-ID @ YU-OP:[ = IF
+            YU-NT-INDEX SWAP YU-ASTN-CREATE
+            YU-P-ARRAY-AP
+        ELSE
+            YU-NT-NAME SWAP YU-ASTN-CREATE
+        THEN
+    THEN
+;
+
+\ base-expr := [ ref-list ] identifier [ fn-or-array-ap ] | str-or-num
+\            | sub-expr .
+( -- node )
+: YU-P-BASE
+    YU-TOK-TYPE @ YU-TT-NUMBER = IF
+        YU-NT-NUMBER YU-LEAF
+        EXIT
+    THEN
+    YU-TOK-TYPE @ YU-TT-STRING = IF
+        YU-NT-STRING YU-LEAF
+        EXIT
+    THEN
+    YU-TOK-ID @ YU-OP:( = IF
+        YU-NEXT-TOKEN
+        YU-SUBEXPR
+        YU-OP:) YU-EXPECT
+        EXIT
+    THEN
+    YU-NAME? YU-TOK-ID @ YU-OP::: = OR IF
+        YU-P-REF
+        EXIT
+    THEN
+    Z" an expression" YU-SYNTAX-ERROR
+    YU-NT-ERROR 0 YU-ASTN-CREATE
+;
+
+( -- bool )
+: YU-UNARYOP?
+    YU-TOK-ID @
+    DUP YU-OP:- =
+    OVER YU-KW:NOT = OR
+    SWAP YU-KW:ADDROF = OR
+;
+
+\ unary-expr := [ unary-op ] base-expr .
+( -- node )
+: YU-P-UNARY
+    YU-UNARYOP? IF
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        YU-P-BASE
+        ( op operand )
+        SWAP YU-NT-UNARY SWAP YU-ASTN-CREATE
+        ( operand node )
+        SWAP YU-ADD
+    ELSE
+        YU-P-BASE
+    THEN
+;
+
+( -- bool )
+: YU-MULOP?
+    YU-TOK-ID @
+    DUP YU-OP:* =
+    OVER YU-OP:** = OR
+    OVER YU-OP:/ = OR
+    SWAP YU-KW:MOD = OR
+;
+
+: YU-ADDOP?
+    YU-TOK-ID @
+    DUP YU-OP:+ =
+    SWAP YU-OP:- = OR
+;
+
+: YU-SHFOP?
+    YU-TOK-ID @
+    DUP YU-KW:LSH =
+    SWAP YU-KW:RSH = OR
+;
+
+: YU-CMPOP?
+    YU-TOK-ID @
+    DUP YU-OP:= =
+    OVER YU-OP:<> = OR
+    OVER YU-OP:<= = OR
+    OVER YU-OP:>= = OR
+    OVER YU-OP:< = OR
+    SWAP YU-OP:> = OR
+;
+
+: YU-ANDOP?
+    YU-TOK-ID @
+    DUP YU-KW:AND =
+    SWAP YU-KW:NAND = OR
+;
+
+: YU-OROP?
+    YU-TOK-ID @
+    DUP YU-KW:OR =
+    OVER YU-KW:NOR = OR
+    OVER YU-KW:XOR = OR
+    SWAP YU-KW:XNOR = OR
+;
+
+\ the binary operators, from the tightest binding to the loosest
+: YU-P-MULT
+    YU-P-UNARY
+    BEGIN
+        YU-MULOP?
+    WHILE
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        ( left op )
+        YU-P-UNARY
+        YU-BINNODE
+    REPEAT
+;
+
+: YU-P-ADD
+    YU-P-MULT
+    BEGIN
+        YU-ADDOP?
+    WHILE
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        ( left op )
+        YU-P-MULT
+        YU-BINNODE
+    REPEAT
+;
+
+\ shifts and comparisons can't be chained
+: YU-P-SHF
+    YU-P-ADD
+    YU-SHFOP? IF
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        ( left op )
+        YU-P-ADD
+        YU-BINNODE
+    THEN
+;
+
+: YU-P-CMP
+    YU-P-SHF
+    YU-CMPOP? IF
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        ( left op )
+        YU-P-SHF
+        YU-BINNODE
+    THEN
+;
+
+: YU-P-AND
+    YU-P-CMP
+    BEGIN
+        YU-ANDOP?
+    WHILE
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        ( left op )
+        YU-P-CMP
+        YU-BINNODE
+    REPEAT
+;
+
+: YU-P-OR
+    YU-P-AND
+    BEGIN
+        YU-OROP?
+    WHILE
+        YU-TOK-ID @ YU-NEXT-TOKEN
+        ( left op )
+        YU-P-AND
+        YU-BINNODE
+    REPEAT
+;
+
+'CFA YU-P-OR YU-EXPR-CFA !
+
+\ branch number i of a node, counting from 0
+( node i -- branch )
+: YU-BRANCH
+    SWAP YU-ASTN-PTR-BR + @
+    SWAP CELLS + @
+;
+
+\ print a tree as a nested list, such as (+ 1 (* 2 x))
+( node -- )
+: YU-TREE-PRINT
+    UNHIDE
+    DUP YU-ASTN-TYPE + @
+    ( node type )
+    DUP YU-NT-NAMEDARG = IF
+        DROP
+        DUP YU-ASTN-DATA + @ Z. ." ="
+        0 YU-BRANCH YU-TREE-PRINT
+        EXIT
+    THEN
+    DUP YU-NT-UNARY = OVER YU-NT-BINARY = OR IF
+        DROP
+        ." (" DUP YU-ASTN-DATA + @ YU-OPNAME Z.
+    ELSE
+        DUP YU-NT-CALL = IF
+            DROP
+            ." (call " DUP YU-ASTN-DATA + @ Z.
+        ELSE
+            DUP YU-NT-INDEX = IF
+                DROP
+                ." (index " DUP YU-ASTN-DATA + @ Z.
+            ELSE
+                \ a leaf
+                YU-NT-ERROR = IF
+                    ." ?"
+                    DROP
+                ELSE
+                    YU-ASTN-DATA + @ Z.
+                THEN
+                EXIT
+            THEN
+        THEN
+    THEN
+    ( node )
+    0
+    BEGIN
+        ( node i )
+        OVER YU-ASTN-NUM-BR + @ OVER >
+    WHILE
+        32 EMIT
+        2DUP YU-BRANCH YU-TREE-PRINT
+        1+
+    REPEAT
+    2DROP
+    ." )"
+;
+
+\ free the strings held by a tree
+( node -- )
+: YU-TREE-FREE-DATA
+    UNHIDE
+    0
+    BEGIN
+        ( node i )
+        OVER YU-ASTN-NUM-BR + @ OVER >
+    WHILE
+        2DUP YU-BRANCH YU-TREE-FREE-DATA
+        1+
+    REPEAT
+    DROP
+    ( node )
+    DUP YU-ASTN-TYPE + @ DUP YU-NT-UNARY = SWAP YU-NT-BINARY = OR NOT IF
+        YU-ASTN-DATA + @ DUP <>0 IF
+            XFREE
+        ELSE
+            DROP
+        THEN
+    ELSE
+        DROP
+    THEN
+;
+
+( node -- )
+: YU-TREE-FREE
+    DUP YU-TREE-FREE-DATA
+    YU-ASTN-DELETE
+;
+
+\ parse an expression starting at the current token
+( -- node )
+: YU-PARSE-EXPR
+    FALSE YU-FAILED !
+    YU-SUBEXPR
+;
+
+\ parse an expression which makes up the rest of the line
+\ returns 0 after a syntax error
+( -- node )
+: YU-PARSE-LINE
+    YU-PARSE-EXPR
+    YU-AT-END? NOT IF
+        Z" end of line" YU-SYNTAX-ERROR
+    THEN
+    YU-FAILED @ IF
+        YU-TREE-FREE
+        0
+    THEN
+;
+
 : YU-BANNER
     YU-IS-A-TTY @ IF
         BOLD ." Yulark initialized." REGULAR LF
