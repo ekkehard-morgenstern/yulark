@@ -13,6 +13,12 @@ backslashes in string literals in `compressf.c`.
 
 ## Limitations
 
+- `F.` prints large numbers wrongly: `1.0E300 F.` gives `10000000000000030`,
+  and digits are inexact from about `1.0E16`.
+- `LITERAL` is not immediate, so `[ x ] LITERAL` does not compile `x` into a
+  definition. Use a `CONSTANT`.
+- `EVAL` inside a definition takes effect only after the definition returns.
+
 - Any error ends the interpreter; there is no recovery to the prompt.
 - The exit status is 0 after errors.
 - `EVAL` nests three levels; a fourth reports "evaluation stack overflow".

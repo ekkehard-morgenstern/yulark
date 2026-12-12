@@ -1279,7 +1279,8 @@ _fpowl                  push    rsi
                         ; test if y is odd
                         ; if even, the signs cancel each other out
                         ; if odd, the sign prevails
-                        dq      DUP,LIT,1,BINAND ; DUP 1 AND
+                        ; (y is a float, so convert it before testing)
+                        dq      DUP,F2I,LIT,1,BINAND ; DUP F2I 1 AND
                         dq      EQZEROINT       ; =0 (even)
                         dq      CONDJUMP,.finish ; ?JUMP[.finish]
                         ; odd: compute then invert sign

@@ -1,0 +1,74 @@
+1 1 2 1 "X" YU-LOAD YU-R* YU-R+ 
+21 
+"X" YU-LOAD YU-U- "HALF" YU-LOAD YU-R+ 
+-7.5 
+"a" YU-STRING-LIT "S" YU-LOAD YU-R+ 
+aabc
+-3 
+42 
+20 
+3.5 
+1 
+7 
+-9223372036854775808 
+0 
+1024 
+4611686018427387904 
+1 
+16 
+16 
+0 
+8 
+14 
+6 
+-9 
+-15 
+-7 
+-1 
+2.5 
+0.125 
+0.5 
+-8 
+-0.125 
+1.5 
+12.5 
+1000 
+-2.5 
+-1 
+0 
+-1 
+0 
+-1 
+-1 
+0 
+-1 
+-1 
+1570 
+504 
+5.5 
+9223372036854775807 
+tab	here
+q"uote \ ABC [m|
+abcabc!
+abc
+error in line 55: division by zero
+error in line 56: division by zero
+error in line 57: division by zero
+error in line 58: division by zero
+error in line 59: a negative number needs a whole exponent
+error in line 60: + needs two numbers or two strings
+error in line 61: - needs two numbers
+error in line 62: can't compare a number with a string
+error in line 63: NOT needs an integer
+error in line 64: AND needs two integers
+error in line 65: - needs a number
+error in line 66: variable NOTHING is not set
+error in line 68: calls and arrays are not supported yet
+error in line 69: calls and arrays are not supported yet
+error in line 70: ADDROF is not supported yet
+error in line 71: number too large
+error in line 72: bad digit in number
+error in line 73: the base must be from 2 to 36
+error in line 74: a string can't contain a NUL byte
+100 
+stack: 99 

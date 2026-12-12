@@ -313,8 +313,9 @@ VARIABLE YU-IS-A-TTY
 ;
 
 \ function to fill the trough
-\ At a terminal, it stops after a linefeed, otherwise when the trough is full.
-\ It stops at the end of the input in either case.
+\ It stops after a linefeed, when the trough is full, or at the end of the
+\ input. So it never reads beyond the current line, and the interpreter gets
+\ what follows.
 : YU-FILL-TROUGH
     BEGIN
         YU-TR-FILL @ YU-TR-SIZE-UPB <
@@ -331,12 +332,24 @@ VARIABLE YU-IS-A-TTY
         DUP YU-TROUGH YU-TR-FILL @ + C!
         YU-TR-FILL INCR
         ( char )
-        10 = YU-IS-A-TTY @ AND IF
+        10 = IF
             YU-TR-TERMINATE
             EXIT
         THEN
     REPEAT
     YU-TR-TERMINATE
+;
+
+\ number of characters before the first linefeed in the trough
+( -- length )
+: YU-LINE-LENGTH
+    0
+    BEGIN
+        DUP YU-TR-FILL @ <
+        OVER YU-TROUGH + C@ 10 <> AND
+    WHILE
+        1+
+    REPEAT
 ;
 
 \ make sure that there is something in the trough
@@ -472,12 +485,12 @@ VARIABLE YU-IS-A-TTY
 
 \ skip white space within a line
 \ Afterwards the trough starts with a token or a linefeed, and holds as much
-\ of the input as fits. It's only empty at the end of the input.
+\ of the current line as fits. It's only empty at the end of the input.
 : YU-EAT-BLANKS
     BEGIN
         YU-REFILL IF
-            \ a terminal is read line by line, other input fills the trough
-            YU-IS-A-TTY @ UNLESS
+            \ read on if the line isn't complete yet
+            YU-LINE-LENGTH YU-TR-FILL @ = IF
                 YU-FILL-TROUGH
             THEN
             \ repeat as long as there was something to skip
@@ -501,18 +514,6 @@ VARIABLE YU-IS-A-TTY
         THEN
         ( done )
     UNTIL
-;
-
-\ number of characters before the first linefeed in the trough
-( -- length )
-: YU-LINE-LENGTH
-    0
-    BEGIN
-        DUP YU-TR-FILL @ <
-        OVER YU-TROUGH + C@ 10 <> AND
-    WHILE
-        1+
-    REPEAT
 ;
 
 \ potentially eat token from trough
@@ -1556,6 +1557,1008 @@ VARIABLE YU-CAT-RES
         YU-TREE-FREE
         0
     THEN
+;
+
+\ Runtime
+\ A value is two cells on the stack: the value and, on top of it, its type.
+\ Strings are NUL-terminated heap blocks, and whoever holds such a value owns
+\ it: operators free their operands, and reading a variable copies it.
+
+\ value types
+1 CONSTANT YU-VT-INT
+2 CONSTANT YU-VT-FLOAT
+3 CONSTANT YU-VT-STRING
+
+\ set after a runtime error, until the next call of YU-RUN
+VARIABLE YU-RUN-FAILED
+\ line of the code being compiled or run
+VARIABLE YU-RUN-LINE
+
+( zaddr -- )
+: YU-RUN-ERROR
+    YU-RUN-FAILED @ IF
+        DROP
+        EXIT
+    THEN
+    TRUE YU-RUN-FAILED !
+    ." error in line " YU-RUN-LINE @ YU-PRINT-NUM ." : " Z. LF
+;
+
+\ operands and result of the current operator
+VARIABLE YU-A
+VARIABLE YU-TA
+VARIABLE YU-B
+VARIABLE YU-TB
+VARIABLE YU-R
+VARIABLE YU-TR
+
+( n -- )
+: YU-INT! YU-R ! YU-VT-INT YU-TR ! ;
+( f -- )
+: YU-FLOAT! YU-R ! YU-VT-FLOAT YU-TR ! ;
+( zaddr -- )
+: YU-STRING! YU-R ! YU-VT-STRING YU-TR ! ;
+
+( a ta b tb -- )
+: YU-BINARY-IN
+    YU-TB ! YU-B ! YU-TA ! YU-A !
+    \ the result after an error
+    0 YU-INT!
+;
+
+( a ta -- )
+: YU-UNARY-IN
+    0 YU-VT-INT YU-BINARY-IN
+;
+
+\ free the operands and return the result
+( -- r tr )
+: YU-OUT
+    YU-TA @ YU-VT-STRING = IF YU-A @ XFREE THEN
+    YU-TB @ YU-VT-STRING = IF YU-B @ XFREE THEN
+    YU-R @ YU-TR @
+;
+
+( -- bool )
+: YU-INTS? YU-TA @ YU-VT-INT = YU-TB @ YU-VT-INT = AND ;
+: YU-NUMBERS? YU-TA @ YU-VT-STRING <> YU-TB @ YU-VT-STRING <> AND ;
+: YU-STRINGS? YU-TA @ YU-VT-STRING = YU-TB @ YU-VT-STRING = AND ;
+
+\ the operands as floats
+( -- f )
+: YU-AF YU-A @ YU-TA @ YU-VT-INT = IF I2F THEN ;
+: YU-BF YU-B @ YU-TB @ YU-VT-INT = IF I2F THEN ;
+
+( a ta b tb -- r tr )
+: YU-R+
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ + YU-INT!
+    ELSE
+        YU-NUMBERS? IF
+            YU-AF YU-BF F+ YU-FLOAT!
+        ELSE
+            YU-STRINGS? IF
+                YU-A @ YU-B @ YU-ZCAT YU-STRING!
+                \ YU-ZCAT has freed the operands
+                0 YU-TA ! 0 YU-TB !
+            ELSE
+                Z" + needs two numbers or two strings" YU-RUN-ERROR
+            THEN
+        THEN
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-R-
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ - YU-INT!
+    ELSE
+        YU-NUMBERS? IF
+            YU-AF YU-BF F- YU-FLOAT!
+        ELSE
+            Z" - needs two numbers" YU-RUN-ERROR
+        THEN
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-R*
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ * YU-INT!
+    ELSE
+        YU-NUMBERS? IF
+            YU-AF YU-BF F* YU-FLOAT!
+        ELSE
+            Z" * needs two numbers" YU-RUN-ERROR
+        THEN
+    THEN
+    YU-OUT
+;
+
+\ integers give an integer if there is no remainder, else a float
+( a ta b tb -- r tr )
+: YU-R/
+    YU-BINARY-IN
+    YU-NUMBERS? UNLESS
+        Z" / needs two numbers" YU-RUN-ERROR
+    ELSE
+        YU-BF 0.0 FCOMP =0 IF
+            Z" division by zero" YU-RUN-ERROR
+        ELSE
+            YU-INTS? IF
+                \ dividing by -1 is done apart, as idiv can't do all of it
+                YU-B @ -1 = IF
+                    YU-A @ NEG YU-INT!
+                ELSE
+                    YU-A @ YU-B @ MOD =0 IF
+                        YU-A @ YU-B @ / YU-INT!
+                    ELSE
+                        YU-AF YU-BF F/ YU-FLOAT!
+                    THEN
+                THEN
+            ELSE
+                YU-AF YU-BF F/ YU-FLOAT!
+            THEN
+        THEN
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-RMOD
+    YU-BINARY-IN
+    YU-NUMBERS? UNLESS
+        Z" MOD needs two numbers" YU-RUN-ERROR
+    ELSE
+        YU-BF 0.0 FCOMP =0 IF
+            Z" division by zero" YU-RUN-ERROR
+        ELSE
+            YU-INTS? IF
+                YU-B @ -1 <> IF
+                    YU-A @ YU-B @ MOD YU-INT!
+                THEN
+            ELSE
+                YU-AF YU-BF FMOD YU-FLOAT!
+            THEN
+        THEN
+    THEN
+    YU-OUT
+;
+
+\ integer power by repeated squaring, for exponents of 0 and above
+( base exponent -- result )
+: YU-IPOW
+    1
+    ( base exp result )
+    BEGIN
+        OVER >0
+    WHILE
+        OVER 1 AND <>0 IF
+            3 PICK *
+        THEN
+        SWAP 2 U/ SWAP
+        ROT DUP * -3 ROLL
+    REPEAT
+    ( base exp result )
+    -3 ROLL 2DROP
+;
+
+( -- )
+: YU-FLOAT-POWER
+    YU-AF 0.0 FCOMP =0 YU-BF 0.0 FCOMP -1 = AND IF
+        Z" division by zero" YU-RUN-ERROR
+    ELSE
+        YU-AF 0.0 FCOMP -1 = YU-BF FRNDINT YU-BF FCOMP <>0 AND IF
+            Z" a negative number needs a whole exponent" YU-RUN-ERROR
+        ELSE
+            YU-AF YU-BF FPOW YU-FLOAT!
+        THEN
+    THEN
+;
+
+( a ta b tb -- r tr )
+: YU-R**
+    YU-BINARY-IN
+    YU-NUMBERS? UNLESS
+        Z" ** needs two numbers" YU-RUN-ERROR
+    ELSE
+        YU-INTS? YU-B @ >=0 AND IF
+            YU-A @ YU-B @ YU-IPOW YU-INT!
+        ELSE
+            YU-FLOAT-POWER
+        THEN
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-RAND
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ AND YU-INT!
+    ELSE
+        Z" AND needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-RNAND
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ NAND YU-INT!
+    ELSE
+        Z" NAND needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-ROR
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ OR YU-INT!
+    ELSE
+        Z" OR needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-RNOR
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ NOR YU-INT!
+    ELSE
+        Z" NOR needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-RXOR
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ XOR YU-INT!
+    ELSE
+        Z" XOR needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-RXNOR
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ XNOR YU-INT!
+    ELSE
+        Z" XNOR needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+\ shift by repeated multiplication or division by 2
+( n count -- n )
+: YU-SHL
+    DUP 64 U>= IF 2DROP 0 EXIT THEN
+    BEGIN DUP >0 WHILE SWAP 2 * SWAP 1- REPEAT
+    DROP
+;
+
+( n count -- n )
+: YU-SHR
+    DUP 64 U>= IF 2DROP 0 EXIT THEN
+    BEGIN DUP >0 WHILE SWAP 2 U/ SWAP 1- REPEAT
+    DROP
+;
+
+( a ta b tb -- r tr )
+: YU-RLSH
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ YU-SHL YU-INT!
+    ELSE
+        Z" LSH needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-RRSH
+    YU-BINARY-IN
+    YU-INTS? IF
+        YU-A @ YU-B @ YU-SHR YU-INT!
+    ELSE
+        Z" RSH needs two integers" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+\ compare two strings byte by byte: -1 less, 0 equal, 1 greater
+VARIABLE YU-CMP-RESULT
+
+( a b -- r )
+: YU-STRCMP
+    BEGIN
+        OVER C@ OVER C@
+        ( a b ca cb )
+        OVER <>0 3 PICK 3 PICK = AND
+    WHILE
+        2DROP
+        1+ SWAP 1+ SWAP
+    REPEAT
+    ( a b ca cb )
+    2DUP < IF
+        -1
+    ELSE
+        2DUP > IF 1 ELSE 0 THEN
+    THEN
+    YU-CMP-RESULT !
+    2DROP 2DROP
+    YU-CMP-RESULT @
+;
+
+\ compare the operands: -1 less, 0 equal, 1 greater, -2 unordered
+( -- r )
+: YU-COMPARE
+    YU-INTS? IF
+        YU-A @ YU-B @ < IF
+            -1
+        ELSE
+            YU-A @ YU-B @ > IF 1 ELSE 0 THEN
+        THEN
+        EXIT
+    THEN
+    YU-NUMBERS? IF
+        YU-AF YU-BF FCOMP
+        EXIT
+    THEN
+    YU-STRINGS? IF
+        YU-A @ YU-B @ YU-STRCMP
+        EXIT
+    THEN
+    Z" can't compare a number with a string" YU-RUN-ERROR
+    -2
+;
+
+( a ta b tb -- r tr )
+: YU-R=
+    YU-BINARY-IN
+    YU-COMPARE
+    ( r )
+    =0 YU-INT!
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-R<>
+    YU-BINARY-IN
+    YU-COMPARE
+    ( r )
+    <>0 YU-INT!
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-R<
+    YU-BINARY-IN
+    YU-COMPARE
+    ( r )
+    -1 = YU-INT!
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-R>
+    YU-BINARY-IN
+    YU-COMPARE
+    ( r )
+    1 = YU-INT!
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-R<=
+    YU-BINARY-IN
+    YU-COMPARE
+    ( r )
+    DUP -1 = SWAP =0 OR YU-INT!
+    YU-OUT
+;
+
+( a ta b tb -- r tr )
+: YU-R>=
+    YU-BINARY-IN
+    YU-COMPARE
+    ( r )
+    DUP 1 = SWAP =0 OR YU-INT!
+    YU-OUT
+;
+
+( a ta -- r tr )
+: YU-U-
+    YU-UNARY-IN
+    YU-TA @ YU-VT-INT = IF
+        YU-A @ NEG YU-INT!
+    ELSE
+        YU-TA @ YU-VT-FLOAT = IF
+            YU-A @ FNEG YU-FLOAT!
+        ELSE
+            Z" - needs a number" YU-RUN-ERROR
+        THEN
+    THEN
+    YU-OUT
+;
+
+( a ta -- r tr )
+: YU-UNOT
+    YU-UNARY-IN
+    YU-TA @ YU-VT-INT = IF
+        YU-A @ NOT YU-INT!
+    ELSE
+        Z" NOT needs an integer" YU-RUN-ERROR
+    THEN
+    YU-OUT
+;
+
+( zaddr -- copy )
+: YU-STRDUP DUP ZSTRLEN ZSTRCRT ;
+
+\ the value of a string literal
+( zaddr -- copy type )
+: YU-STRING-LIT YU-STRDUP YU-VT-STRING ;
+
+\ Variables, kept in a list of nodes: next, name, value, type. Names are stored
+\ in upper case, so their case doesn't matter.
+VARIABLE YU-VARS
+0 YU-VARS !
+
+\ convert a string to upper case in place
+( zaddr -- )
+: YU-UPCASE
+    BEGIN
+        DUP C@ <>0
+    WHILE
+        DUP C@ >UPPER OVER C!
+        1+
+    REPEAT
+    DROP
+;
+
+\ find a variable by its name in upper case
+( zname -- node )
+: YU-FIND-VAR
+    YU-VARS @
+    BEGIN
+        ( zname node )
+        DUP <>0 IF
+            2DUP 8 + @ YU-STRCMP <>0
+        ELSE
+            FALSE
+        THEN
+    WHILE
+        @
+    REPEAT
+    SWAP DROP
+;
+
+\ set a variable; it takes over a string value
+VARIABLE YU-VAR-NAME
+VARIABLE YU-VAR-NODE
+
+( value type zname -- )
+: YU-SETVAR
+    YU-STRDUP YU-VAR-NAME !
+    YU-VAR-NAME @ YU-UPCASE
+    YU-VAR-NAME @ YU-FIND-VAR YU-VAR-NODE !
+    YU-VAR-NODE @ =0 IF
+        4 YU-CELLS-ALLOC YU-VAR-NODE !
+        YU-VARS @ YU-VAR-NODE @ !
+        YU-VAR-NAME @ YU-VAR-NODE @ 8 + !
+        YU-VAR-NODE @ YU-VARS !
+    ELSE
+        YU-VAR-NAME @ XFREE
+        YU-VAR-NODE @ 24 + @ YU-VT-STRING = IF
+            YU-VAR-NODE @ 16 + @ XFREE
+        THEN
+    THEN
+    ( value type )
+    YU-VAR-NODE @ 24 + !
+    YU-VAR-NODE @ 16 + !
+;
+
+( zname -- value type )
+: YU-LOAD
+    DUP YU-FIND-VAR
+    ( zname node )
+    DUP =0 IF
+        DROP
+        YU-RUN-FAILED @ UNLESS
+            TRUE YU-RUN-FAILED !
+            ." error in line " YU-RUN-LINE @ YU-PRINT-NUM
+            ." : variable " Z. ."  is not set" LF
+        ELSE
+            DROP
+        THEN
+        0 YU-VT-INT
+        EXIT
+    THEN
+    SWAP DROP
+    ( node )
+    DUP 16 + @ SWAP 24 + @
+    DUP YU-VT-STRING = IF
+        SWAP YU-STRDUP SWAP
+    THEN
+;
+
+( value type -- )
+: YU-PRINT-VALUE
+    DUP YU-VT-INT = IF
+        DROP .
+    ELSE
+        YU-VT-FLOAT = IF
+            F.
+        ELSE
+            DUP Z. XFREE
+        THEN
+    THEN
+;
+
+( value type -- )
+: YU-DROP-VALUE
+    YU-VT-STRING = IF XFREE ELSE DROP THEN
+;
+
+\ Code generator
+\ A tree is compiled into threaded code in a heap block, laid out like the body
+\ of a colon definition, and run with RUNCODE.
+
+\ set after an error, until the next call of YU-COMPILE
+VARIABLE YU-GEN-FAILED
+
+( zaddr -- )
+: YU-GEN-ERROR
+    YU-GEN-FAILED @ IF
+        DROP
+        EXIT
+    THEN
+    TRUE YU-GEN-FAILED !
+    ." error in line " YU-RUN-LINE @ YU-PRINT-NUM ." : " Z. LF
+;
+
+\ growable arrays of cells: length, capacity, address
+( v x -- )
+: YU-VEC-PUSH
+    SWAP
+    ( x v )
+    DUP @ OVER 8 + @ >= IF
+        DUP 8 + @ 2 * 16 +
+        ( x v capacity )
+        2DUP SWAP 8 + !
+        CELLS OVER 16 + @ SWAP XREALLOC
+        OVER 16 + !
+    THEN
+    ( x v )
+    DUP 16 + @ OVER @ CELLS +
+    ( x v addr )
+    ROT SWAP !
+    INCR
+;
+
+\ the code, and the strings it refers to
+3 ARRAY YU-CODE
+0 YU-CODE !  0 YU-CODE 8 + !  0 YU-CODE 16 + !
+3 ARRAY YU-OWNED
+0 YU-OWNED !  0 YU-OWNED 8 + !  0 YU-OWNED 16 + !
+
+( x -- )
+: YU-EMIT-CELL YU-CODE SWAP YU-VEC-PUSH ;
+
+\ code field addresses of the words the generator compiles
+'CFA LIT CONSTANT YU-CFA-LIT
+'CFA EXIT CONSTANT YU-CFA-EXIT
+'CFA YU-STRING-LIT CONSTANT YU-CFA-STRING-LIT
+'CFA YU-LOAD CONSTANT YU-CFA-LOAD
+\ what the code field of a colon definition contains
+'CFA YU-EMIT-CELL @ CONSTANT YU-CFA-DOCOL
+
+\ compile a literal
+( x -- )
+: YU-EMIT-LIT
+    YU-CFA-LIT YU-EMIT-CELL
+    YU-EMIT-CELL
+;
+
+\ keep a heap string as long as the code, and compile its address
+( zaddr -- )
+: YU-EMIT-STRING
+    YU-OWNED OVER YU-VEC-PUSH
+    YU-EMIT-LIT
+;
+
+\ compile the runtime word for an operator: prefix and operator name
+( node zprefix -- )
+: YU-EMIT-OPERATOR
+    0 YU-KWLEN !
+    DUP ZSTRLEN YU-KW-APPEND
+    YU-ASTN-DATA + @ YU-OPNAME DUP ZSTRLEN YU-KW-APPEND
+    YU-KWBUF YU-KWLEN @ FIND >CFA YU-EMIT-CELL
+;
+
+\ Conversion of number literals
+VARIABLE YU-NP
+VARIABLE YU-NBASE
+VARIABLE YU-NINT
+VARIABLE YU-NFLOAT
+VARIABLE YU-NFRAC
+VARIABLE YU-NEXP
+VARIABLE YU-NESIGN
+VARIABLE YU-NISFLOAT
+VARIABLE YU-NBIG
+
+( -- char )
+: YU-NCH YU-NP @ C@ >UPPER ;
+
+( -- )
+: YU-NSKIP YU-NP INCR ;
+
+\ value of a digit, 99 if it isn't one
+( char -- n )
+: YU-DIGIT
+    DUP 48 >= OVER 57 <= AND IF 48 - EXIT THEN
+    DUP 65 >= OVER 90 <= AND IF 55 - EXIT THEN
+    DROP 99
+;
+
+( -- bool )
+: YU-NDIGIT? YU-NCH YU-DIGIT YU-NBASE @ < ;
+
+\ read a digit of the mantissa
+: YU-NMANTISSA
+    YU-NCH YU-DIGIT
+    ( d )
+    YU-NINT @ 9223372036854775807 3 PICK - YU-NBASE @ / > IF
+        TRUE YU-NBIG !
+    ELSE
+        YU-NINT @ YU-NBASE @ * OVER + YU-NINT !
+    THEN
+    I2F YU-NFLOAT @ YU-NBASE @ I2F F* F+ YU-NFLOAT !
+    YU-NSKIP
+;
+
+\ convert the text of a number token
+( zaddr -- value type )
+: YU-NUMBER
+    YU-NP !
+    10 YU-NBASE !
+    0 YU-NINT !  0.0 YU-NFLOAT !  0 YU-NFRAC !  0 YU-NEXP !
+    1 YU-NESIGN !  FALSE YU-NISFLOAT !  FALSE YU-NBIG !
+    YU-NCH 36 = IF 16 YU-NBASE ! YU-NSKIP THEN
+    YU-NCH 37 = IF 2 YU-NBASE ! YU-NSKIP THEN
+    YU-NCH 64 = IF 8 YU-NBASE ! YU-NSKIP THEN
+    YU-NCH 35 = IF
+        \ #base#digits
+        YU-NSKIP
+        0
+        BEGIN
+            YU-NCH YU-DIGIT 10 <
+        WHILE
+            10 * YU-NCH YU-DIGIT +
+            100 UMOD
+            YU-NSKIP
+        REPEAT
+        YU-NSKIP
+        DUP 2 < OVER 36 > OR IF
+            DROP
+            Z" the base must be from 2 to 36" YU-GEN-ERROR
+            10
+        THEN
+        YU-NBASE !
+    THEN
+    BEGIN YU-NDIGIT? WHILE YU-NMANTISSA REPEAT
+    YU-NCH 46 = IF
+        TRUE YU-NISFLOAT !
+        YU-NSKIP
+        BEGIN YU-NDIGIT? WHILE YU-NMANTISSA YU-NFRAC INCR REPEAT
+    THEN
+    \ exponent: E, or ' where E is a digit
+    YU-NCH 69 = YU-NCH 39 = OR IF
+        TRUE YU-NISFLOAT !
+        YU-NSKIP
+        YU-NCH 45 = IF -1 YU-NESIGN ! THEN
+        YU-NCH 45 = YU-NCH 43 = OR IF YU-NSKIP THEN
+        BEGIN
+            YU-NDIGIT?
+        WHILE
+            YU-NEXP @ YU-NBASE @ * YU-NCH YU-DIGIT +
+            DUP 100000 > IF DROP 100000 THEN
+            YU-NEXP !
+            YU-NSKIP
+        REPEAT
+    THEN
+    YU-NCH <>0 IF
+        Z" bad digit in number" YU-GEN-ERROR
+    THEN
+    YU-NISFLOAT @ IF
+        \ scale by the exponent less the digits after the point
+        YU-NEXP @ YU-NESIGN @ * YU-NFRAC @ -
+        ( k )
+        DUP <0 IF NEG THEN
+        DUP 5000 > IF DROP 5000 THEN
+        1.0
+        ( k|k| power )
+        BEGIN
+            OVER >0
+        WHILE
+            YU-NBASE @ I2F F*
+            SWAP 1- SWAP
+        REPEAT
+        SWAP DROP
+        ( power )
+        YU-NEXP @ YU-NESIGN @ * YU-NFRAC @ - <0 IF
+            YU-NFLOAT @ SWAP F/
+        ELSE
+            YU-NFLOAT @ SWAP F*
+        THEN
+        YU-VT-FLOAT
+    ELSE
+        YU-NBIG @ IF
+            Z" number too large" YU-GEN-ERROR
+        THEN
+        YU-NINT @ YU-VT-INT
+    THEN
+;
+
+\ Conversion of string literals
+VARIABLE YU-SP
+VARIABLE YU-SOUT
+VARIABLE YU-SLEN
+
+( char -- )
+: YU-SPUT
+    DUP =0 IF
+        Z" a string can't contain a NUL byte" YU-GEN-ERROR
+    THEN
+    YU-SOUT @ YU-SLEN @ + C!
+    YU-SLEN INCR
+;
+
+\ read up to max digits of an escape sequence
+( max base -- value )
+: YU-SDIGITS
+    0
+    ( max base value )
+    BEGIN
+        3 PICK >0 YU-SP @ C@ >UPPER YU-DIGIT 4 PICK < AND
+    WHILE
+        OVER * YU-SP @ C@ >UPPER YU-DIGIT +
+        ROT 1- -3 ROLL
+        YU-SP INCR
+    REPEAT
+    -3 ROLL 2DROP
+;
+
+\ convert the escape sequence following a backslash
+: YU-SESCAPE
+    YU-SP @ C@
+    YU-SP INCR
+    ( char )
+    DUP 120 = IF DROP 2 16 YU-SDIGITS YU-SPUT EXIT THEN
+    DUP 98 = YU-SP @ C@ YU-DIGIT 2 < AND IF DROP 8 2 YU-SDIGITS YU-SPUT EXIT THEN
+    DUP 48 >= OVER 55 <= AND IF
+        DROP YU-SP DECR 3 8 YU-SDIGITS 255 AND YU-SPUT EXIT
+    THEN
+    DUP 97 = IF DROP 7 THEN
+    DUP 98 = IF DROP 8 THEN
+    DUP 101 = IF DROP 27 THEN
+    DUP 116 = IF DROP 9 THEN
+    DUP 114 = IF DROP 13 THEN
+    DUP 110 = IF DROP 10 THEN
+    YU-SPUT
+;
+
+\ convert a string token, with its quotes, to a new heap string
+( zaddr -- zaddr )
+: YU-UNQUOTE
+    DUP ZSTRLEN XALLOC YU-SOUT !
+    0 YU-SLEN !
+    DUP ZSTRLEN
+    ( zaddr len )
+    OVER + 1-
+    ( zaddr end )
+    SWAP 1+ YU-SP !
+    ( end )
+    BEGIN
+        YU-SP @ OVER U<
+    WHILE
+        YU-SP @ C@
+        YU-SP INCR
+        DUP 92 = IF
+            DROP YU-SESCAPE
+        ELSE
+            YU-SPUT
+        THEN
+    REPEAT
+    DROP
+    0 YU-SOUT @ YU-SLEN @ + C!
+    YU-SOUT @
+;
+
+\ compile the code for a tree
+( node -- )
+: YU-GEN
+    UNHIDE
+    DUP YU-ASTN-TYPE + @
+    ( node type )
+    DUP YU-NT-NUMBER = IF
+        DROP
+        YU-ASTN-DATA + @ YU-NUMBER
+        SWAP YU-EMIT-LIT YU-EMIT-LIT
+        EXIT
+    THEN
+    DUP YU-NT-STRING = IF
+        DROP
+        YU-ASTN-DATA + @ YU-UNQUOTE YU-EMIT-STRING
+        YU-CFA-STRING-LIT YU-EMIT-CELL
+        EXIT
+    THEN
+    DUP YU-NT-NAME = IF
+        DROP
+        YU-ASTN-DATA + @ YU-STRDUP DUP YU-UPCASE YU-EMIT-STRING
+        YU-CFA-LOAD YU-EMIT-CELL
+        EXIT
+    THEN
+    DUP YU-NT-UNARY = IF
+        DROP
+        DUP YU-ASTN-DATA + @ YU-KW:ADDROF = IF
+            DROP
+            Z" ADDROF is not supported yet" YU-GEN-ERROR
+            EXIT
+        THEN
+        DUP 0 YU-BRANCH YU-GEN
+        Z" YU-U" YU-EMIT-OPERATOR
+        EXIT
+    THEN
+    DUP YU-NT-BINARY = IF
+        DROP
+        DUP YU-ASTN-DATA + @ YU-OP:.. = IF
+            DROP
+            Z" ranges are not supported yet" YU-GEN-ERROR
+            EXIT
+        THEN
+        DUP 0 YU-BRANCH YU-GEN
+        DUP 1 YU-BRANCH YU-GEN
+        Z" YU-R" YU-EMIT-OPERATOR
+        EXIT
+    THEN
+    2DROP
+    Z" calls and arrays are not supported yet" YU-GEN-ERROR
+;
+
+\ free the code and its strings
+: YU-CODE-RESET
+    BEGIN
+        YU-OWNED @ >0
+    WHILE
+        YU-OWNED DECR
+        YU-OWNED 16 + @ YU-OWNED @ CELLS + @ XFREE
+    REPEAT
+    0 YU-CODE !
+;
+
+\ compile a tree into code leaving its value
+( node -- bool )
+: YU-COMPILE
+    YU-CODE-RESET
+    FALSE YU-GEN-FAILED !
+    YU-TOK-LINE @ YU-RUN-LINE !
+    \ the code field of a colon definition
+    YU-CFA-DOCOL YU-EMIT-CELL
+    YU-GEN
+    YU-CFA-EXIT YU-EMIT-CELL
+    YU-GEN-FAILED @ NOT
+;
+
+\ run the compiled code
+( -- value type )
+: YU-RUN
+    FALSE YU-RUN-FAILED !
+    YU-CODE 16 + @ RUNCODE
+;
+
+\ print the name of the word with the given code field address
+( cfa -- )
+: YU-PRINT-WORD
+    >LATEST @
+    BEGIN
+        ( cfa entry )
+        DUP <>0 IF
+            2DUP >CFA <>
+        ELSE
+            FALSE
+        THEN
+    WHILE
+        @
+    REPEAT
+    SWAP DROP
+    DUP <>0 IF
+        DUP 9 + SWAP 8 + C@ 31 AND TYPE
+    ELSE
+        DROP ." ?"
+    THEN
+;
+
+\ print the compiled code as FORTH words
+: YU-CODE-PRINT
+    1
+    BEGIN
+        ( index )
+        DUP YU-CODE @ 1- <
+    WHILE
+        DUP CELLS YU-CODE 16 + @ + @
+        ( index cfa )
+        DUP YU-CFA-LIT = IF
+            DROP
+            1+
+            DUP CELLS YU-CODE 16 + @ + @
+            ( index value )
+            OVER 1+ CELLS YU-CODE 16 + @ + @
+            ( index value next )
+            DUP YU-CFA-STRING-LIT = SWAP YU-CFA-LOAD = OR IF
+                34 EMIT Z. 34 EMIT 32 EMIT
+            ELSE
+                .
+            THEN
+        ELSE
+            YU-PRINT-WORD 32 EMIT
+        THEN
+        1+
+    REPEAT
+    DROP
+    LF
+;
+
+\ set to print the code before it's run
+VARIABLE YU-SHOW-CODE
+FALSE YU-SHOW-CODE !
+
+\ compile and run the expression of a tree, and print its value
+( node -- )
+: YU-EVAL-TREE
+    YU-COMPILE IF
+        YU-SHOW-CODE @ IF YU-CODE-PRINT THEN
+        YU-RUN
+        YU-RUN-FAILED @ IF
+            YU-DROP-VALUE
+        ELSE
+            YU-PRINT-VALUE LF
+        THEN
+    THEN
+;
+
+\ read expressions, one per line, and print their values, until END or the end
+\ of the input
+: YU-CALC
+    YU-LEX-BEGIN
+    BEGIN
+        YU-NEXT-TOKEN
+        YU-TOK-TYPE @ YU-TT-EOF <> YU-TOK-ID @ YU-KW:END <> AND
+    WHILE
+        YU-TOK-TYPE @ YU-TT-NEWLINE <> IF
+            YU-PARSE-LINE
+            DUP <>0 IF
+                DUP YU-EVAL-TREE
+                YU-TREE-FREE
+            ELSE
+                DROP
+            THEN
+        THEN
+    REPEAT
 ;
 
 : YU-BANNER

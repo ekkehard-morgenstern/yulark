@@ -15,10 +15,19 @@ in `../language.txt`.
 | Lexer: identifiers, keywords, numbers, strings, operators | present |
 | Syntax tree nodes (create, add branch, delete) | present; not yet used |
 | Parser | expressions only; no statements or declarations yet |
-| Code generation | not written |
+| Code generation | expressions, without calls and arrays |
 
-Loading `test_yulark` therefore gives you a FORTH prompt with the `YU-*` words
-available, not a YULARK interpreter.
+Loading `test_yulark` gives you a FORTH prompt with the `YU-*` words. `YU-CALC`
+evaluates YULARK expressions, one per line, until `END` or the end of input:
+
+```
+YU-CALC
+2 + 3 * 4
+14
+"ab" + "c"
+abc
+END
+```
 
 ## Lexer
 
@@ -91,8 +100,9 @@ At a terminal no end of input follows, so stop on a token instead, for example
 ### Lower-level words
 
 The lexer is built on words that match regular expressions against the front of
-the "trough" (`YU-TROUGH`, up to 1023 characters). At a terminal the trough
-holds one line, with its linefeed; otherwise it is kept full.
+the "trough" (`YU-TROUGH`, up to 1023 characters). The trough holds at most one
+line with its linefeed, so the lexer never reads beyond the current line, and
+FORTH input continues on the line after `END`.
 
 Each of these words skips white space, line breaks included, then returns a heap copy of the token
 (free it with `XFREE`) or 0:
@@ -157,6 +167,60 @@ Consequences of the grammar that may be unexpected:
 
 Very deep nesting, somewhere above 500 parentheses, ends the interpreter with
 "return stack overflow".
+
+## Code generator
+
+`YU-COMPILE` turns a tree into threaded code in a heap block, laid out like the
+body of a colon definition, and `YU-RUN` executes it with `RUNCODE`.
+
+| Word | Stack effect | Meaning |
+|---|---|---|
+| `YU-CALC` | `( -- )` | read, run and print expressions until `END` |
+| `YU-EVAL-TREE` | `( node -- )` | compile and run a tree, print the value |
+| `YU-COMPILE` | `( node -- flag )` | compile; false after an error |
+| `YU-RUN` | `( -- value type )` | run the compiled code; check `YU-RUN-FAILED` |
+| `YU-SETVAR` | `( value type zname -- )` | set a variable |
+| `YU-LOAD` | `( zname -- value type )` | read a variable; `zname` in upper case |
+| `YU-CODE-PRINT` | `( -- )` | list the compiled code |
+| `YU-SHOW-CODE` | variable | when true, list code before running it |
+
+There is only one code block; compiling again replaces it.
+
+```forth
+10 YU-VT-INT Z" x" YU-SETVAR
+TRUE YU-SHOW-CODE !
+YU-CALC
+1 + 2 * x
+END
+```
+
+prints `1 1 2 1 "X" YU-LOAD YU-R* YU-R+` and then `21`. The numbers are pairs of
+value and type.
+
+### Values
+
+A value is two cells on the stack, the value below its type: `YU-VT-INT` (1),
+`YU-VT-FLOAT` (2) or `YU-VT-STRING` (3, a heap string). Operators free their
+string operands. Variable names ignore case. There is no assignment statement
+yet, so variables are set from FORTH.
+
+| Operators | Rules |
+|---|---|
+| `+` | numbers; two strings are joined |
+| `-` `*` | numbers; an integer and a float give a float |
+| `/` | integers give an integer if nothing remains, else a float |
+| `MOD` | numbers; the sign follows the left operand |
+| `**` | integers with an exponent of 0 or more give an integer, else a float |
+| `=` `<>` `<` `>` `<=` `>=` | two numbers or two strings; true is -1, false 0 |
+| `AND` `OR` `XOR` `NAND` `NOR` `XNOR` `NOT` | integers, bit by bit |
+| `LSH` `RSH` | integers; zeros are shifted in |
+
+Integer overflow wraps around. A literal too large for 64 bits is an error.
+Division by zero, a type mismatch and reading an unset variable are runtime
+errors, reported with the line number.
+
+Calls, arrays, named arguments, ranges and `ADDROF` can be parsed but not yet
+compiled.
 
 ## Syntax tree nodes
 
