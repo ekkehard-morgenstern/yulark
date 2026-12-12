@@ -1,0 +1,6 @@
+\ one token of each kind
+: P DUP IF DUP Z. XFREE ELSE . THEN ." |" ;
+: T YU-EAT-IDENT P YU-EAT-NUM P YU-EAT-NUM P YU-EAT-NUM P
+    YU-EAT-NUM P YU-EAT-NUM P YU-EAT-STR P YU-EAT-STR P YU-EAT-IDENT P LF ;
+T
+alpha_1 12.5E-3 $1F.8'2 @17 %1011 #36#ZZ "a \"b\"" 'c d' 

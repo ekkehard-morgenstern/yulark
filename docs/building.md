@@ -68,5 +68,25 @@ WORDS
 
 ## Testing
 
-There is no automated test suite. `test.f` and `fvm_retest.f` (regular
-expressions) can be piped into `test_fvm` and checked by eye.
+```sh
+./run_tests.sh              # all tests
+./run_tests.sh astn hiding  # only these
+```
+
+The runner builds the current sources in `tmp/test-build`, so the binaries in
+the project directory are left alone. It exits with status 0 if every test
+passes.
+
+| Test | Form |
+|---|---|
+| `tests/NAME.f` | fed to `test_yulark`, output compared with `tests/NAME.out` |
+| `tests/NAME.c` | C program linked with the engine, compared the same way |
+| `tests/compress/NAME.f` | run as is and after `compressf`, both compared with `NAME.out` |
+
+The interpreter exits with status 0 even after an error, so tests are judged by
+their output. To add a test, write the input file, run `./run_tests.sh -u NAME`
+and check the recorded `.out` file before committing it. `-u` without names
+rewrites every expected output.
+
+`test.f` and `fvm_retest.f` (regular expressions) are not part of the suite;
+they can be piped into `test_fvm` and checked by eye.

@@ -36,6 +36,7 @@ license.
 | `fvm_library.f` | FORTH library: strings, regex literals, ANSI terminal control, hex dump |
 | `compressf.c` | Build tool: strips comments and excess whitespace from FORTH source |
 | `compf2src.c` | Build tool: turns FORTH text into a C string constant |
+| `run_tests.sh`, `tests/` | Regression tests, see [building.md](building.md#testing) |
 | `test_fvm.c` | Stand-alone driver for the engine |
 
 ### YULARK front end
