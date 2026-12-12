@@ -133,7 +133,7 @@ VARIABLE CSAC
 \   JUMP <pos> <str> LIT[str] LIT[len] TYPE
 \
 \ ( -- )
-: ." IMMEDIATE \ " \ (terminating quote is for compressor)
+: ." IMMEDIATE \ "
     ?IMMEDIATE UNLESS
         \ read literal into STRBUF
         STRLIT
@@ -189,7 +189,7 @@ VARIABLE CSAC
 \   JUMP <pos> <str> LIT[str] LIT[len]
 \
 \ ( -- addr len )
-: S" IMMEDIATE \ " \ (terminating quote is for compressor)
+: S" IMMEDIATE \ "
     ?IMMEDIATE UNLESS
         \ read literal into STRBUF
         STRLIT
@@ -242,7 +242,7 @@ VARIABLE CSAC
 \   JUMP <pos> <str> LIT[str]
 \
 \ ( -- addr len )
-: Z" IMMEDIATE \ " \ (terminating quote is for compressor)
+: Z" IMMEDIATE \ "
     ?IMMEDIATE UNLESS
         \ read literal into STRBUF
         STRLIT
@@ -316,7 +316,7 @@ VARIABLE CSAC
 \   JUMP <pos> <str> LIT[str]
 \
 \ ( -- addr )
-: C" IMMEDIATE \ " \ (terminating quote is for compressor)
+: C" IMMEDIATE \ "
     ?IMMEDIATE UNLESS
         \ read literal into STRBUF
         STRLIT
@@ -1042,14 +1042,13 @@ VARIABLE CSAC
     0 CSAC !
 ;
 
-\ add control sequence argument
+\ add control sequence argument, including zero
 ( n -- )
-: CSA
-    \ store argument only if it is non-zero
-    \ and if argument count < 8
+: CSAADD
+    \ store argument if argument count < 8
     CSAC DUP @ 8 <
     ( n csac bool )
-    3 PICK <>0 AND IF
+    IF
         ( n csac )
         SWAP
         ( csac n )
@@ -1062,6 +1061,16 @@ VARIABLE CSAC
     ELSE
         ( n csac )
         2DROP
+    THEN
+;
+
+\ add control sequence argument, leaving out zero
+( n -- )
+: CSA
+    DUP <>0 IF
+        CSAADD
+    ELSE
+        DROP
     THEN
 ;
 
@@ -1160,7 +1169,7 @@ VARIABLE CSAC
 : PEN256
     CSI
     38 CSA 5 CSA
-    COL256 CSA
+    COL256 CSAADD
     SGR
 ;
 
@@ -1180,7 +1189,7 @@ VARIABLE CSAC
 : PAPER256
     CSI
     48 CSA 5 CSA
-    COL256 CSA
+    COL256 CSAADD
     SGR
 ;
 

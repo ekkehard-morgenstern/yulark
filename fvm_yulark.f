@@ -60,7 +60,7 @@ VARIABLE YU-IS-A-TTY
 >INP @ SYSISATTY YU-IS-A-TTY !
 
 \ Create regular expression for whitespace
-: YU-RE-WHTSPC RE/ ^[ \t\r\n]*/ ;   \ editors might think the \ is a comment
+: YU-RE-WHTSPC RE/ ^[[:space:]]*/ ;
 
 \ Create regular expression for names
 \ identifier := /[A-Z_][A-Z0-9_]*/i .
@@ -92,7 +92,7 @@ VARIABLE YU-IS-A-TTY
 
 \ Create regular expression for single quoted string constants
 \ str-seq2 := /'([^'\\]|\\(x[0-9a-fA-F]{1,2}|b[0-1]{1,8}|[0-7]{1,3}|[abetrn]|[\\"']))*'/ .
-: YU-RE-STRSEQ2 RE/ ^'([^'\\]|\\(x[0-9a-fA-F]{1,2}|b[0-1]{1,8}|[0-7]{1,3}|[abetrn]|[\\"']))*'/ ; \ " \ for compressor
+: YU-RE-STRSEQ2 RE/ ^'([^'\\]|\\(x[0-9a-fA-F]{1,2}|b[0-1]{1,8}|[0-7]{1,3}|[abetrn]|[\\"']))*'/ ;
 
 \ Allocate N cells.
 ( size -- memptr )
@@ -183,7 +183,7 @@ VARIABLE YU-IS-A-TTY
     \ branches
     OVER YU-ASTN-NUM-BR + @
     ( astn br numbr )
-    2 PICK YU-ASTN-ALO-BR + @
+    3 PICK YU-ASTN-ALO-BR + @
     ( astn br numbr alloc )
     2DUP >= IF
         \ number of branches is equal or greater than number of allocated

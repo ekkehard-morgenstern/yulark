@@ -12,8 +12,8 @@ in `../language.txt`.
 |---|---|
 | Character input with putback and line counting | present |
 | Ring buffer of the last 63 characters read | present |
-| Tokenizer for identifiers, numbers, strings, white space | present, see [known issues](known-issues.md) |
-| Syntax tree nodes (create, add branch, delete) | present, see known issues; not yet used |
+| Tokenizer for identifiers, numbers, strings, white space | present |
+| Syntax tree nodes (create, add branch, delete) | present; not yet used |
 | Parser | not written (`YU-EXPR-CFA` is reserved for the expression parser) |
 | Code generation | not written |
 | Keywords, operators, punctuation | no tokenizer words yet |

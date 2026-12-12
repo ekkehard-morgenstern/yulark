@@ -5,34 +5,11 @@ behaviour was observed with a fresh build.
 
 ## Defects
 
-Issues 1 to 4 of the original list (hiding of definitions, `FRNDMODE`, the
-sign of `-0.x` literals, `CALLC` stack argument order) have been fixed in
-`fvm_asm.nasm`. The remaining numbers are unchanged.
-
-### 5. The YULARK white space pattern is wrong
-
-`YU-RE-WHTSPC` is `^[ \t\r\n]*`. In a POSIX bracket expression the backslash
-is literal, so this matches space, `\`, `t`, `r`, `n`, but not tab or newline.
-Reproduced: `   test1` is read as `est1`, and a leading tab stops the
-tokenizer. The pattern needs the actual control characters or `[[:space:]]`.
-
-### 6. `YU-ASTN-ADDBR` overflows the branch array
-
-`2 PICK YU-ASTN-ALO-BR + @` reads the allocation count from the new branch, not
-from the parent (`3 PICK`). The array stays at 10 slots. Reproduced: after 11
-branches, `NUM-BR` is 11 and `ALO-BR` is 10, so the 11th write is out of
-bounds.
-
-### 7. `PEN256` and `PAPER256` cannot select color 0
-
-`0 PEN256` sends `ESC[38;5m`. Reproduced. `CSA` drops zero arguments.
-
-### 8. `compressf` cuts lines at a backslash inside a string
-
-In library source, `." a\b"` loses everything from the backslash to the end of
-the line. Reproduced with `compressf`. Input typed at the prompt is not
-affected. The existing regex literals survive because of how their quotes are
-balanced.
+All eight defects of the original list have been fixed: hiding of definitions,
+`FRNDMODE`, the sign of `-0.x` literals and `CALLC` stack argument order in
+`fvm_asm.nasm`, the YULARK white space pattern and the branch array overflow in
+`fvm_yulark.f`, color 0 in `PEN256`/`PAPER256` in `fvm_library.f`, and
+backslashes in string literals in `compressf.c`.
 
 ## Limitations
 

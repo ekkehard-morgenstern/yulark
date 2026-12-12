@@ -173,10 +173,14 @@ image yet.
 
 The generated files are listed in `.gitignore`; edit only the `.f` files.
 
-`compressf` is a simple filter, not a FORTH parser:
+`compressf` removes comments and excess white space. It reads the source word by
+word, as the interpreter does:
 
-- Comments are `( ... )` and `\ ...`, recognized when a space or newline
-  follows the opening character.
-- It toggles "inside a string" at every `"`. A regex or string containing an
-  odd number of quotes needs a balancing quote, hence the `\ " \` remarks in
-  the sources.
+- The words `(` and `\` start comments.
+- Literals after `."`, `S"`, `Z"`, `C"` and `RE/` are copied unchanged.
+- The name after `:` is not interpreted, nor, outside a definition, the name
+  after `CREATE`, `CCREATE`, `VARIABLE`, `CONSTANT`, `ARRAY` or `'CFA`.
+
+A new word that reads a literal or a name from the source has to be added to
+the lists in `compressf.c`. A string literal in library source must not contain
+a line break.
