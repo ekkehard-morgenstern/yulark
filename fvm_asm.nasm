@@ -153,8 +153,10 @@ fvm_run                 enter   0x600,0     ; n bytes of local storage
 %define PREPBUF2        0x500
                         ; rbp-0x500     evaluation stack upper bound
 %define EVALSTKUPB      0x500
-                        ; rbp-0x5e8     evaluation stack
-%define EVALSTK         0x5e8
+                        ; rbp-0x5e0     evaluation stack
+%define EVALSTK         0x5e0
+                        ; rbp-0x5e8     leading minus sign of parsed number
+%define NEGNUM          0x5e8
                         ; rbp-0x5f0     evaluation stack pointer
 %define EVALSTP         0x5f0
                         ; rbp-0x5f8     stack pointer reset
@@ -177,6 +179,9 @@ fvm_run                 enter   0x600,0     ; n bytes of local storage
                         ; set up evaluation stack
                         lea     rax,[rbp-EVALSTKUPB]
                         mov     [rbp-EVALSTP],rax
+
+                        ; no number parsed yet
+                        mov     qword [rbp-NEGNUM],0
 
                         ; setup putback character
                         xor     rax,rax
@@ -989,7 +994,7 @@ fvm_docol               RCHKOVF 1
                         pop     rax
                         ; upper half now containes the previous settings
                         ; shift to bit 0..1 and mask off all bits except RC
-                        shr     rax,10
+                        shr     rax,26          ; 16 + 10
                         and     rax,3
                         ; return previous value
                         mov     [r15],rax
@@ -2607,6 +2612,10 @@ _fracMult               LIVASREL    FRACTION
                         ; or      -mantissa - fraction
 _multMantFract          LIVASREL    MANTISSA
                         call        _fracMult
+                        ; a mantissa of -0 is stored as 0, so check the
+                        ; leading minus sign, too
+                        cmp         qword [rbp-NEGNUM],0
+                        jne         .negative
                         mov         rax,[rbp-MANTISSA]
                         xor         rdx,rdx
                         cmp         rax,rdx
@@ -2637,11 +2646,27 @@ _multNumbExp            call        _multMantFract
                         mov     [r15],rax   ; true
                         NEXT
 
+                        ; record whether the text to be converted starts with
+                        ; a minus sign
+                        ; ( addr len -- addr len )
+                        DEFASM  "?NEGNUM",CHECKNEGNUM,0
+                        CHKUNF  2
+                        xor     rax,rax
+                        cmp     qword [r15],rax         ; empty string?
+                        je      .store
+                        mov     rdx,[r15+8]
+                        cmp     byte [rdx],'-'
+                        jne     .store
+                        not     rax
+.store                  mov     [rbp-NEGNUM],rax
+                        NEXT
+
                         ; convert number using BASE
                         ; ( addr len -- number bool )
                         DEFCOL  "?MATCHNUM",MATCHNUM,0
                         ; initialize numeric conversion
                         dq      CHECKBASE           ; CHECKBASE
+                        dq      CHECKNEGNUM         ; ?NEGNUM
                         ; ( addr len )
                         ; attempt to convert the leading characters
                         ; into a signed number
@@ -3058,6 +3083,11 @@ fvm_douser              CHKOVF  1
                         ; mark the latest word (the one just created)
                         ; as hidden so that new implementations of one word
                         ; can call the previous definition.
+                        ; CCREATE left the code field address, but the flags
+                        ; byte is in the header, so take that from LATEST
+                        ; ( cfa )
+                        dq      DROP                ; DROP
+                        dq      TOLATEST,FETCH      ; >LATEST @
                         ; ( defaddr )
                         dq      LIT,8,ADDINT        ; 8 +
                         ; ( flagaddr )
@@ -4464,12 +4494,13 @@ _dig2chr                movzx   rax,al
                         dec     rax
                         jz      .endargs
                         ; from 7th parameter: pass on stack
-.nextarg                mov     r10,[r11]
-                        sub     r11,8
-                        push    r10
+                        ; push the last argument (top of the parameter stack)
+                        ; first, so that the 7th one ends up at [rsp]
+                        mov     r11,r15
+.nextarg                push    qword [r11]
+                        add     r11,8
                         dec     rax
-                        jz      .endargs
-                        jmp     .nextarg
+                        jnz     .nextarg
                         ; end of argument list
                         ; adjust parameter stack pointer
 .endargs                mov     rax,[rbp-CALLARGS]

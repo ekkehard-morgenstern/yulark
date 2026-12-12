@@ -111,7 +111,9 @@ the bits are read.
 
 ## Compiler and control flow
 
-`:` creates an entry and enters compile mode; `;` appends `EXIT` and leaves it.
+`:` creates a hidden entry and enters compile mode; `;` appends `EXIT`, unhides
+the entry and leaves compile mode. `UNHIDE` makes it visible early, for
+recursion.
 Control flow words are immediate and emit jumps, keeping the addresses still to
 be patched on the return stack:
 
@@ -145,8 +147,7 @@ Three nested `EVAL` levels fit.
 `CALLC ( arg1 ... argN N func -- result )` calls a C function following the
 System V x86-64 convention: six arguments in registers, the rest on the CPU
 stack, which is aligned to 32 bytes. Floating-point arguments in XMM registers
-are not supported. See [known-issues.md](known-issues.md) for calls with eight
-or more arguments.
+are not supported.
 
 `XALLOC`, `XFREE`, `XREALLOC`, `REINIT`, `REEXEC`, `REFREE` and `SYSISATTY`
 are threaded words built on `CALLC`, calling `fvm_aux.c` (or `isatty`).

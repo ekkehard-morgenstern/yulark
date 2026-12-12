@@ -60,8 +60,8 @@ Differences from common FORTH dialects:
 |---|---|
 | `I2F` | `( n -- f )` |
 | `F2I` | `( f -- n )` using the current rounding mode |
-| `F2IN` `F2ID` `F2IU` `F2IT` | `( f -- n )` nearest, down, up, truncate (see known issues) |
-| `FRNDMODE` | `( mode -- old )` 0 nearest, 1 down, 2 up, 3 truncate (see known issues) |
+| `F2IN` `F2ID` `F2IU` `F2IT` | `( f -- n )` nearest, down, up, truncate |
+| `FRNDMODE` | `( mode -- old )` 0 nearest, 1 down, 2 up, 3 truncate |
 | `FRNDINT` `FTRUNC` | `( f -- f )` |
 | `F+` `F-` `F*` `F/` `FMOD` | `( f f -- f )` |
 | `FNEG` `FABS` | `( f -- f )` |
@@ -101,7 +101,7 @@ Addresses are not validated; a bad one crashes the process.
 |---|---|
 | `: name ... ;` | define a word |
 | `IMMEDIATE` | mark the latest word immediate |
-| `HIDE` `UNHIDE` | set or clear the hidden flag of the latest word |
+| `HIDE` `UNHIDE` | set or clear the hidden flag of the latest word; `UNHIDE` enables recursion |
 | `VARIABLE name` | cell initialized to 0; `name ( -- addr )` |
 | `CONSTANT name` | `( x -- )`; `name ( -- x )` |
 | `ARRAY name` | `( n -- )` reserve n cells; `name ( -- addr )` |
@@ -128,10 +128,11 @@ Addresses are not validated; a bad one crashes the process.
 Inside definitions only: `IF`, `UNLESS`, `ELSE`, `THEN`, `BEGIN`, `AGAIN`,
 `UNTIL ( flag -- )`, `WHILE ( flag -- )`, `REPEAT`, `EXIT`.
 
-Recursion works by calling the word by its own name.
+A definition is hidden until `;`, so its own name refers to the previous word
+of that name. Use `UNHIDE` inside the definition to allow recursion.
 
 ```forth
-: COUNTDOWN DUP . 1- DUP IF COUNTDOWN ELSE DROP THEN ;
+: COUNTDOWN UNHIDE DUP . 1- DUP IF COUNTDOWN ELSE DROP THEN ;
 ```
 
 ## Input and parsing

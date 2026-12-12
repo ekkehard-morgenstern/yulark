@@ -1,50 +1,13 @@
 # Known issues and limitations
 
 Found while documenting the source at commit `a5564d8`. "Reproduced" means the
-behaviour was observed with a fresh build. Nothing has been changed in the
-code.
+behaviour was observed with a fresh build.
 
 ## Defects
 
-### 1. A new definition cannot use the previous word of the same name
-
-```forth
-: X 1 . ;
-: X X 2 . ;
-X               \ ? return stack overflow   (expected: 1 2)
-```
-
-Reproduced. In `COLON` (`fvm_asm.nasm`), `CCREATE` leaves the address of the
-code field, not of the entry header. Adding 8 to it sets the hidden flag in the
-first body cell (later overwritten) instead of in the flags byte, so the word
-is visible while being defined.
-
-Possible fix: take the entry from `>LATEST @` before adding 8, as `;` does.
-Recursive words, which currently work without `UNHIDE`, would then need it.
-
-### 2. `FRNDMODE` returns the new mode instead of the old one
-
-```forth
-3 FRNDMODE .  0 FRNDMODE .   \ prints 3 0, expected 0 3
-2.7 F2IT .  2.7 F2I .        \ prints 2 2, expected 2 3
-```
-
-Reproduced. `shr rax,10` extracts the RC bits of the newly written control
-word; the saved old word is 16 bits higher (`shr rax,26`). As a result `F2IN`,
-`F2ID`, `F2IU` and `F2IT` leave the rounding mode changed, which also affects
-later floating-point arithmetic.
-
-### 3. `-0.x` literals lose their sign
-
-`-0.5 F.` prints `0.5`. Reproduced. The sign is taken from the integer part,
-and `-0` is not negative (`_multMantFract`).
-
-### 4. `CALLC` swaps stack arguments from the seventh on
-
-Calling an 8-argument function with `1` to `8` delivers
-`1 2 3 4 5 6 8 7`. Reproduced with a C harness. Stack arguments are pushed
-seventh first, but the ABI requires the seventh to be pushed last. Up to seven
-arguments are correct.
+Issues 1 to 4 of the original list (hiding of definitions, `FRNDMODE`, the
+sign of `-0.x` literals, `CALLC` stack argument order) have been fixed in
+`fvm_asm.nasm`. The remaining numbers are unchanged.
 
 ### 5. The YULARK white space pattern is wrong
 
@@ -87,7 +50,5 @@ balanced.
 
 ## Differences from the top-level README
 
-- The README says a definition is hidden while being compiled so that the
-  previous one can be referenced; see defect 1.
 - The C++ VM mentioned in the tagline is not what runs today: the engine is
   assembly with C helpers.
