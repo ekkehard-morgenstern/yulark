@@ -1001,6 +1001,9 @@ TRUE YU-AT-BOL !
 7 CONSTANT YU-NT-INDEX
 8 CONSTANT YU-NT-NAMEDARG
 9 CONSTANT YU-NT-ERROR
+\ the branches are the targets followed by the values, the data is the number
+\ of targets
+10 CONSTANT YU-NT-ASSIGN
 
 \ operator names by id, for printing trees and error messages
 128 ARRAY YU-OPNAMES
@@ -1474,7 +1477,10 @@ VARIABLE YU-CAT-RES
         DROP
         ." (" DUP YU-ASTN-DATA + @ YU-OPNAME Z.
     ELSE
-        DUP YU-NT-CALL = IF
+        DUP YU-NT-ASSIGN = IF
+            DROP
+            ." (let"
+        ELSE DUP YU-NT-CALL = IF
             DROP
             ." (call " DUP YU-ASTN-DATA + @ Z.
         ELSE
@@ -1491,7 +1497,7 @@ VARIABLE YU-CAT-RES
                 THEN
                 EXIT
             THEN
-        THEN
+        THEN THEN
     THEN
     ( node )
     0
@@ -1499,6 +1505,12 @@ VARIABLE YU-CAT-RES
         ( node i )
         OVER YU-ASTN-NUM-BR + @ OVER >
     WHILE
+        \ separate the targets of an assignment from the values
+        OVER YU-ASTN-TYPE + @ YU-NT-ASSIGN = IF
+            OVER YU-ASTN-DATA + @ OVER = IF
+                ."  ="
+            THEN
+        THEN
         32 EMIT
         2DUP YU-BRANCH YU-TREE-PRINT
         1+
@@ -1521,7 +1533,8 @@ VARIABLE YU-CAT-RES
     REPEAT
     DROP
     ( node )
-    DUP YU-ASTN-TYPE + @ DUP YU-NT-UNARY = SWAP YU-NT-BINARY = OR NOT IF
+    DUP YU-ASTN-TYPE + @
+    DUP YU-NT-UNARY = OVER YU-NT-BINARY = OR SWAP YU-NT-ASSIGN = OR NOT IF
         YU-ASTN-DATA + @ DUP <>0 IF
             XFREE
         ELSE
@@ -1545,11 +1558,12 @@ VARIABLE YU-CAT-RES
     YU-SUBEXPR
 ;
 
-\ parse an expression which makes up the rest of the line
+\ Statements
+
+\ check that a tree makes up the rest of the line
 \ returns 0 after a syntax error
-( -- node )
-: YU-PARSE-LINE
-    YU-PARSE-EXPR
+( node -- node )
+: YU-END-OF-LINE
     YU-AT-END? NOT IF
         Z" end of line" YU-SYNTAX-ERROR
     THEN
@@ -1557,6 +1571,98 @@ VARIABLE YU-CAT-RES
         YU-TREE-FREE
         0
     THEN
+;
+
+\ parse an expression which makes up the rest of the line
+( -- node )
+: YU-PARSE-LINE
+    YU-PARSE-EXPR
+    YU-END-OF-LINE
+;
+
+\ what follows the first token of a target: more names, then "=" or ","
+: YU-RE-AFTER-NAME RE/ ^([[:space:]]*\.[[:space:]]*[A-Z_][A-Z0-9_]*)*[[:space:]]*[=,]/I ;
+: YU-RE-AFTER-ROOT RE/ ^[[:space:]]*[A-Z_][A-Z0-9_]*([[:space:]]*\.[[:space:]]*[A-Z_][A-Z0-9_]*)*[[:space:]]*[=,]/I ;
+
+\ does the rest of the line match? Looks at the input without reading a token.
+( regex -- bool )
+: YU-LOOKING-AT?
+    YU-TROUGH YU-LINE-LENGTH 1 0 REEXEC
+    DUP <>0 IF
+        XFREE
+        TRUE
+    ELSE
+        DROP
+        FALSE
+    THEN
+;
+
+\ does an assignment without LET start at the current token?
+( -- bool )
+: YU-ASSIGNMENT?
+    YU-TOK-TYPE @ YU-TT-IDENT = IF
+        YU-RE-AFTER-NAME YU-LOOKING-AT?
+    ELSE
+        YU-TOK-ID @ YU-OP::: = IF
+            YU-RE-AFTER-ROOT YU-LOOKING-AT?
+        ELSE
+            FALSE
+        THEN
+    THEN
+;
+
+\ a variable to be assigned to
+( -- node )
+: YU-P-TARGET
+    YU-NAME? YU-TOK-ID @ YU-OP::: = OR IF
+        YU-P-REF
+        DUP YU-ASTN-TYPE + @ YU-NT-NAME <> IF
+            Z" a variable name" YU-SYNTAX-ERROR
+        THEN
+    ELSE
+        Z" a variable name" YU-SYNTAX-ERROR
+        YU-NT-ERROR 0 YU-ASTN-CREATE
+    THEN
+;
+
+\ assignment := [ 'LET' ] target { ',' target } '=' expr { ',' expr } .
+( -- node )
+: YU-P-ASSIGN
+    YU-TOK-ID @ YU-KW:LET = IF
+        YU-NEXT-TOKEN
+    THEN
+    YU-NT-ASSIGN 0 YU-ASTN-CREATE
+    BEGIN
+        YU-P-TARGET YU-ADD
+        YU-COMMA? NOT
+    UNTIL
+    DUP YU-ASTN-NUM-BR + @ OVER YU-ASTN-DATA + !
+    YU-OP:= YU-EXPECT
+    BEGIN
+        YU-SUBEXPR YU-ADD
+        YU-COMMA? NOT
+    UNTIL
+    DUP YU-ASTN-NUM-BR + @ OVER YU-ASTN-DATA + @ 2 * <> IF
+        Z" as many values as variables" YU-SYNTAX-ERROR
+    THEN
+;
+
+\ parse a statement making up the rest of the line: an assignment, or else an
+\ expression
+( -- node )
+: YU-PARSE-STATEMENT
+    FALSE YU-FAILED !
+    YU-TOK-ID @ YU-KW:LET = IF
+        TRUE
+    ELSE
+        YU-ASSIGNMENT?
+    THEN
+    IF
+        YU-P-ASSIGN
+    ELSE
+        YU-SUBEXPR
+    THEN
+    YU-END-OF-LINE
 ;
 
 \ Runtime
@@ -2030,6 +2136,11 @@ VARIABLE YU-VARS
     DROP
 ;
 
+( value type -- )
+: YU-DROP-VALUE
+    YU-VT-STRING = IF XFREE ELSE DROP THEN
+;
+
 \ find a variable by its name in upper case
 ( zname -- node )
 : YU-FIND-VAR
@@ -2096,6 +2207,16 @@ VARIABLE YU-VAR-NODE
     THEN
 ;
 
+\ assign to a variable, unless there was an error on the way
+( value type zname -- )
+: YU-STORE
+    YU-RUN-FAILED @ IF
+        DROP YU-DROP-VALUE
+    ELSE
+        YU-SETVAR
+    THEN
+;
+
 ( value type -- )
 : YU-PRINT-VALUE
     DUP YU-VT-INT = IF
@@ -2107,11 +2228,6 @@ VARIABLE YU-VAR-NODE
             DUP Z. XFREE
         THEN
     THEN
-;
-
-( value type -- )
-: YU-DROP-VALUE
-    YU-VT-STRING = IF XFREE ELSE DROP THEN
 ;
 
 \ Code generator
@@ -2164,6 +2280,7 @@ VARIABLE YU-GEN-FAILED
 'CFA EXIT CONSTANT YU-CFA-EXIT
 'CFA YU-STRING-LIT CONSTANT YU-CFA-STRING-LIT
 'CFA YU-LOAD CONSTANT YU-CFA-LOAD
+'CFA YU-STORE CONSTANT YU-CFA-STORE
 \ what the code field of a colon definition contains
 'CFA YU-EMIT-CELL @ CONSTANT YU-CFA-DOCOL
 
@@ -2424,6 +2541,31 @@ VARIABLE YU-SLEN
         Z" YU-U" YU-EMIT-OPERATOR
         EXIT
     THEN
+    DUP YU-NT-ASSIGN = IF
+        DROP
+        \ first all values, so that "a, b = b, a" swaps
+        DUP YU-ASTN-DATA + @
+        ( node i )
+        BEGIN
+            OVER YU-ASTN-NUM-BR + @ OVER >
+        WHILE
+            2DUP YU-BRANCH YU-GEN
+            1+
+        REPEAT
+        DROP
+        \ then store them, the last one first as it's on top
+        DUP YU-ASTN-DATA + @
+        BEGIN
+            DUP >0
+        WHILE
+            1-
+            2DUP YU-BRANCH YU-ASTN-DATA + @
+            YU-STRDUP DUP YU-UPCASE YU-EMIT-STRING
+            YU-CFA-STORE YU-EMIT-CELL
+        REPEAT
+        2DROP
+        EXIT
+    THEN
     DUP YU-NT-BINARY = IF
         DROP
         DUP YU-ASTN-DATA + @ YU-OP:.. = IF
@@ -2451,7 +2593,7 @@ VARIABLE YU-SLEN
     0 YU-CODE !
 ;
 
-\ compile a tree into code leaving its value
+\ compile a tree into code, which leaves the value of an expression
 ( node -- bool )
 : YU-COMPILE
     YU-CODE-RESET
@@ -2465,7 +2607,7 @@ VARIABLE YU-SLEN
 ;
 
 \ run the compiled code
-( -- value type )
+\ leaves the value and type of an expression, nothing for an assignment
 : YU-RUN
     FALSE YU-RUN-FAILED !
     YU-CODE 16 + @ RUNCODE
@@ -2509,7 +2651,7 @@ VARIABLE YU-SLEN
             ( index value )
             OVER 1+ CELLS YU-CODE 16 + @ + @
             ( index value next )
-            DUP YU-CFA-STRING-LIT = SWAP YU-CFA-LOAD = OR IF
+            DUP YU-CFA-STRING-LIT = OVER YU-CFA-LOAD = OR SWAP YU-CFA-STORE = OR IF
                 34 EMIT Z. 34 EMIT 32 EMIT
             ELSE
                 .
@@ -2527,22 +2669,30 @@ VARIABLE YU-SLEN
 VARIABLE YU-SHOW-CODE
 FALSE YU-SHOW-CODE !
 
-\ compile and run the expression of a tree, and print its value
+\ compile and run a tree, and print the value of an expression
 ( node -- )
 : YU-EVAL-TREE
-    YU-COMPILE IF
+    DUP YU-ASTN-TYPE + @ YU-NT-ASSIGN =
+    SWAP YU-COMPILE IF
+        ( assignment )
         YU-SHOW-CODE @ IF YU-CODE-PRINT THEN
-        YU-RUN
-        YU-RUN-FAILED @ IF
-            YU-DROP-VALUE
+        IF
+            YU-RUN
         ELSE
-            YU-PRINT-VALUE LF
+            YU-RUN
+            YU-RUN-FAILED @ IF
+                YU-DROP-VALUE
+            ELSE
+                YU-PRINT-VALUE LF
+            THEN
         THEN
+    ELSE
+        DROP
     THEN
 ;
 
-\ read expressions, one per line, and print their values, until END or the end
-\ of the input
+\ read statements, one per line, until END or the end of the input. The value of
+\ an expression is printed.
 : YU-CALC
     YU-LEX-BEGIN
     BEGIN
@@ -2550,7 +2700,7 @@ FALSE YU-SHOW-CODE !
         YU-TOK-TYPE @ YU-TT-EOF <> YU-TOK-ID @ YU-KW:END <> AND
     WHILE
         YU-TOK-TYPE @ YU-TT-NEWLINE <> IF
-            YU-PARSE-LINE
+            YU-PARSE-STATEMENT
             DUP <>0 IF
                 DUP YU-EVAL-TREE
                 YU-TREE-FREE

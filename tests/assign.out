@@ -1,0 +1,32 @@
+1 1 "two" YU-STRING-LIT "B" YU-STORE "A" YU-STORE 
+(let x y.z = (+ 1 2) ::w.v)
+5 
+6 
+-1 
+21 
+abab
+abab
+1.5 
+3 
+4 
+-1 
+-1 
+0 
+-1 
+-1 
+error in line 31: division by zero
+21 
+error in line 33: variable NOTHING is not set
+error in line 34: variable NEW1 is not set
+error in line 36: expected as many values as variables, found end of line
+error in line 37: expected as many values as variables, found end of line
+error in line 38: expected a variable name, found =
+error in line 39: expected a variable name, found 1
+error in line 40: expected a variable name, found 1
+error in line 41: expected =, found end of line
+error in line 42: expected a variable name, found =
+error in line 43: expected an expression, found end of line
+error in line 44: expected end of line, found 2
+error in line 45: expected a variable name, found =
+1 
+stack: 99 

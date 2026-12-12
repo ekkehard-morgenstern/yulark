@@ -14,15 +14,17 @@ in `../language.txt`.
 | Ring buffer of the last 63 characters read | present |
 | Lexer: identifiers, keywords, numbers, strings, operators | present |
 | Syntax tree nodes (create, add branch, delete) | present; not yet used |
-| Parser | expressions only; no statements or declarations yet |
-| Code generation | expressions, without calls and arrays |
+| Parser | expressions and assignments; no other statements or declarations yet |
+| Code generation | expressions and assignments, without calls and arrays |
 
 Loading `test_yulark` gives you a FORTH prompt with the `YU-*` words. `YU-CALC`
-evaluates YULARK expressions, one per line, until `END` or the end of input:
+runs YULARK statements, one per line, until `END` or the end of input. A
+statement is an assignment or an expression, whose value is printed:
 
 ```
 YU-CALC
-2 + 3 * 4
+x = 3 * 4
+2 + x
 14
 "ab" + "c"
 abc
@@ -128,6 +130,7 @@ rule. It starts at the current token, so call `YU-NEXT-TOKEN` first.
 |---|---|---|
 | `YU-PARSE-LINE` | `( -- node )` | an expression making up the rest of the line; 0 after an error |
 | `YU-PARSE-EXPR` | `( -- node )` | an expression, leaving the token after it; for use by a statement parser, which checks `YU-FAILED` |
+| `YU-PARSE-STATEMENT` | `( -- node )` | an assignment or an expression making up the rest of the line; 0 after an error |
 | `YU-TREE-PRINT` | `( node -- )` | print as a nested list |
 | `YU-TREE-FREE` | `( node -- )` | free the tree and its strings |
 
@@ -168,6 +171,25 @@ Consequences of the grammar that may be unexpected:
 Very deep nesting, somewhere above 500 parentheses, ends the interpreter with
 "return stack overflow".
 
+## Statements
+
+```
+assignment := [ 'LET' ] target { ',' target } '=' expr { ',' expr } .
+```
+
+A target is a variable name, which may be qualified. There must be as many
+values as targets. All values are computed before the first one is stored, so
+`a, b = b, a` swaps, and nothing is assigned if one of them fails. A name given
+twice gets the leftmost of its values.
+
+A line is an assignment if it starts with `LET`, or with a name followed by `=`
+or `,`. So `x = 6` assigns. To print the result of that comparison, write
+`(x) = 6` or `x + 0 = 6`.
+
+The tree of an assignment is a `YU-NT-ASSIGN` node with the targets followed by
+the values as branches, and the number of targets as data. It prints as
+`(let x y = 1 2)`. Labels and line numbers are not supported yet.
+
 ## Code generator
 
 `YU-COMPILE` turns a tree into threaded code in a heap block, laid out like the
@@ -175,10 +197,10 @@ body of a colon definition, and `YU-RUN` executes it with `RUNCODE`.
 
 | Word | Stack effect | Meaning |
 |---|---|---|
-| `YU-CALC` | `( -- )` | read, run and print expressions until `END` |
-| `YU-EVAL-TREE` | `( node -- )` | compile and run a tree, print the value |
+| `YU-CALC` | `( -- )` | read and run statements until `END` |
+| `YU-EVAL-TREE` | `( node -- )` | compile and run a tree, print the value of an expression |
 | `YU-COMPILE` | `( node -- flag )` | compile; false after an error |
-| `YU-RUN` | `( -- value type )` | run the compiled code; check `YU-RUN-FAILED` |
+| `YU-RUN` | `( -- value type )` | run the compiled code; an assignment leaves nothing; check `YU-RUN-FAILED` |
 | `YU-SETVAR` | `( value type zname -- )` | set a variable |
 | `YU-LOAD` | `( zname -- value type )` | read a variable; `zname` in upper case |
 | `YU-CODE-PRINT` | `( -- )` | list the compiled code |
@@ -187,22 +209,22 @@ body of a colon definition, and `YU-RUN` executes it with `RUNCODE`.
 There is only one code block; compiling again replaces it.
 
 ```forth
-10 YU-VT-INT Z" x" YU-SETVAR
 TRUE YU-SHOW-CODE !
 YU-CALC
+x = 10
 1 + 2 * x
 END
 ```
 
-prints `1 1 2 1 "X" YU-LOAD YU-R* YU-R+` and then `21`. The numbers are pairs of
-value and type.
+prints `10 1 "X" YU-STORE`, then `1 1 2 1 "X" YU-LOAD YU-R* YU-R+` and `21`. The
+numbers are pairs of value and type.
 
 ### Values
 
 A value is two cells on the stack, the value below its type: `YU-VT-INT` (1),
 `YU-VT-FLOAT` (2) or `YU-VT-STRING` (3, a heap string). Operators free their
-string operands. Variable names ignore case. There is no assignment statement
-yet, so variables are set from FORTH.
+string operands. Variable names ignore case. A qualified name such as `a.b` is
+a variable of its own.
 
 | Operators | Rules |
 |---|---|

@@ -49,10 +49,10 @@ not 0
 2 <= 1
 2 >= 2.0
 3 <> 3
-x = 10
+(x) = 10
 "abc" < "abd"
 "ab" < "a"
-s = 'abc'
+(s) = 'abc'
 (1 < 2) and (2 < 3)
 # number forms
 $ff + %101 + @17 + #36#ZZ
