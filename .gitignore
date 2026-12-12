@@ -33,3 +33,6 @@ fvm_yulark_comp.f
 test_yulark
 test_yulark.lst
 fvm_aux.o
+tmp
+.obsidian/
+

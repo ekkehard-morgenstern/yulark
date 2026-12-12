@@ -33,7 +33,7 @@ Some of its features are:
 - The whole FORTH nucleus (fvm_asm) has currently less than 6000 lines of well-documented assembly code and hand-compiled FORTH code.
 - The fvm_library contains additional features in less than 2000 lines of code that are now included in (compiled and linked into) the test_fvm program.
 - fvm_aux contains C support functions that interface to the operating system and system library, it is compiled and linked into the test_fvm program, for instance.
-- No AI was used for implementation.
+- Originally, no AI was used for its implementation, but I've decided now to introduce Claude Code to the project.
 - The provided test program "test_fvm" can be built and used to test/use the FORTH engine stand-alone, for debugging and other uses.
 
 The FORTH subsystem will only work on x86-64 CPUs or compatibles (which most of the modern desktop and server CPUs are). An on-chip FPU is required for using floating-point (most of the current CPUs have that).
